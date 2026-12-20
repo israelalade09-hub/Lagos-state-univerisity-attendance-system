@@ -9,6 +9,7 @@ import {
   signQRToken,
   verifyPassword,
 } from './security.ts';
+import { mongoAdapter } from './mongo.ts';
 import type { EncryptedEmbedding, SignedQRPayload, TokenRole } from './security.ts';
 
 // Confined server-side data directory (only stores salted scrypt hashes, device HMACs, AES-GCM vectors, and audit hashes)
@@ -19,9 +20,15 @@ export interface ServerUser {
   id: string;
   name: string;
   universityId: string;
+  matricNumber?: string | null;
   email: string;
+  phone?: string | null;
   role: TokenRole;
   department: string;
+  level?: string | null;
+  emailVerifiedAt?: string | null;
+  phoneVerifiedAt?: string | null;
+  verifiedVia?: 'email' | 'phone' | null;
   passwordHash: string;
   enrolledAt: string | null;
   consentRecordId: string | null;
@@ -152,7 +159,7 @@ export interface CheckInFlowState {
   degradedMode: boolean;
 }
 
-interface PersistedData {
+export interface PersistedData {
   itAdminClaimedHash: string | null;
   users: ServerUser[];
   sessions: ServerSession[];
@@ -275,6 +282,7 @@ function createSeedData(): PersistedData {
       email: 'maya.lin@university.edu',
       role: 'student',
       department: 'Computer Science',
+      level: '300 Level',
       passwordHash: demoStudentHash,
       enrolledAt: daysAgo(42),
       consentRecordId: 'CNS-90214',
@@ -293,6 +301,7 @@ function createSeedData(): PersistedData {
       email: 'noah.patel@university.edu',
       role: 'student',
       department: 'Computer Science',
+      level: '300 Level',
       passwordHash: demoStudentHash,
       enrolledAt: daysAgo(40),
       consentRecordId: 'CNS-90241',
@@ -311,6 +320,7 @@ function createSeedData(): PersistedData {
       email: 'sofia.morales@university.edu',
       role: 'student',
       department: 'Computer Science',
+      level: '300 Level',
       passwordHash: demoStudentHash,
       enrolledAt: daysAgo(38),
       consentRecordId: 'CNS-90302',
@@ -329,6 +339,7 @@ function createSeedData(): PersistedData {
       email: 'devon.brooks@university.edu',
       role: 'student',
       department: 'Electrical Engineering',
+      level: '200 Level',
       passwordHash: demoStudentHash,
       enrolledAt: daysAgo(35),
       consentRecordId: 'CNS-90388',
@@ -347,6 +358,7 @@ function createSeedData(): PersistedData {
       email: 'hana.takahashi@university.edu',
       role: 'student',
       department: 'Computer Science',
+      level: '300 Level',
       passwordHash: demoStudentHash,
       enrolledAt: daysAgo(30),
       consentRecordId: 'CNS-90415',
@@ -365,6 +377,7 @@ function createSeedData(): PersistedData {
       email: 'liam.oconnor@university.edu',
       role: 'student',
       department: 'Computer Science',
+      level: '200 Level',
       passwordHash: demoStudentHash,
       enrolledAt: null,
       consentRecordId: null,
@@ -383,6 +396,7 @@ function createSeedData(): PersistedData {
       email: 'amara.okafor@university.edu',
       role: 'student',
       department: 'Computer Science',
+      level: '400 Level',
       passwordHash: demoStudentHash,
       enrolledAt: daysAgo(27),
       consentRecordId: 'CNS-90509',
@@ -838,7 +852,16 @@ class VeriRollServerStore {
     return createSeedData();
   }
 
+  public async initMongo(): Promise<void> {
+    const hydrated = await mongoAdapter.connectAndHydrate(this.data);
+    if (hydrated) {
+      this.data = hydrated;
+      this.ensureLiveQRToken();
+    }
+  }
+
   public scheduleSave(): void {
+    mongoAdapter.queueSync(this.data);
     if (this.saveTimer) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
@@ -1070,9 +1093,15 @@ class VeriRollServerStore {
       id: u.id,
       name: u.name,
       universityId: u.universityId,
+      matricNumber: u.matricNumber ?? null,
       email: u.email,
+      phone: u.phone ?? null,
       role: u.role,
       department: u.department,
+      level: u.level ?? null,
+      emailVerifiedAt: u.emailVerifiedAt ?? null,
+      phoneVerifiedAt: u.phoneVerifiedAt ?? null,
+      verifiedVia: u.verifiedVia ?? null,
       enrolledAt: u.enrolledAt,
       consentRecordId: u.consentRecordId,
       embeddingStatus: u.embeddingStatus,

@@ -22,9 +22,15 @@ export interface DirectoryUser {
   id: string;
   name: string;
   universityId: string;
+  matricNumber?: string | null;
   email: string;
+  phone?: string | null;
   role: UserRole;
   department: string;
+  level?: string | null;
+  emailVerifiedAt?: string | null;
+  phoneVerifiedAt?: string | null;
+  verifiedVia?: 'email' | 'phone' | null;
   enrolledAt: string | null;
   consentRecordId: string | null;
   embeddingStatus: 'active' | 'pending' | 'deleted';

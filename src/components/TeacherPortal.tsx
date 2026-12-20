@@ -534,7 +534,13 @@ export const TeacherPortal: React.FC = () => {
                                   className="text-xs font-mono-tabular flex flex-wrap items-center gap-2"
                                   style={{ color: 'var(--text-muted)' }}
                                 >
-                                  <span>{user.universityId}</span>
+                                  <span>{user.matricNumber ?? user.universityId}</span>
+                                  {user.level && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span>{user.level}</span>
+                                    </>
+                                  )}
                                   {record?.createdAt && (
                                     <>
                                       <span aria-hidden="true">·</span>
@@ -1042,7 +1048,15 @@ export const TeacherPortal: React.FC = () => {
                   className="font-mono-tabular text-xs"
                   style={{ color: 'var(--text-muted)' }}
                 >
-                  {inspectStudent.universityId} · {inspectStudent.email}
+                  {inspectStudent.matricNumber ?? inspectStudent.universityId} · {inspectStudent.department}
+                  {inspectStudent.level ? ` · ${inspectStudent.level}` : ''}
+                </p>
+                <p
+                  className="font-mono-tabular text-[11px]"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  {inspectStudent.email}
+                  {inspectStudent.phone ? ` · ${inspectStudent.phone}` : ''}
                 </p>
               </div>
               <button

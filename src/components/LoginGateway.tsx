@@ -1,21 +1,55 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
+  CheckCircle2,
   GraduationCap,
   KeyRound,
   Lock,
+  Mail,
+  MapPin,
+  MessageSquare,
+  RefreshCw,
   ShieldCheck,
   Smartphone,
   UserCheck,
+  UserPlus,
   X,
 } from 'lucide-react';
+import type { StudentLocationFix, StudentRegistrationOTPResponse } from '../lib/api';
 import { DEMO_ACCOUNTS } from '../data/seedData';
 import { useVeriRoll } from '../context/VeriRollContext';
 import { UserRole } from '../types/attendance';
 import { ResponsiveDrawer } from './ResponsiveDrawer';
 import { TopBar } from './TopBar';
+
+const DEPARTMENTS = [
+  'Computer Science',
+  'Software Engineering',
+  'Electrical Engineering',
+  'Information Technology',
+  'Cybersecurity',
+  'Mechanical Engineering',
+  'Civil Engineering',
+  'Mathematics',
+  'Physics',
+  'Economics',
+  'Business Administration',
+  'Medicine & Surgery',
+  'Law',
+  'Other',
+];
+
+const LEVELS = [
+  '100 Level',
+  '200 Level',
+  '300 Level',
+  '400 Level',
+  '500 Level',
+  '600 Level',
+  'Postgraduate',
+];
 
 export const LoginGateway: React.FC = () => {
   const {
@@ -24,6 +58,9 @@ export const LoginGateway: React.FC = () => {
     itUsingEnvOverride,
     setupITAdmin,
     loginStudent,
+    startStudentRegistration,
+    resendStudentRegistrationOTP,
+    verifyStudentRegistration,
     loginTeacherSSO,
     startTeacherMFA,
     verifyTeacherMFA,
@@ -37,11 +74,33 @@ export const LoginGateway: React.FC = () => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Student form state
+  const [studentMode, setStudentMode] = useState<'login' | 'register'>('login');
   const [stuId, setStuId] = useState('');
   const [stuPass, setStuPass] = useState('');
   const [simulateNewDevice, setSimulateNewDevice] = useState(false);
   const [stuError, setStuError] = useState('');
   const [stuBusy, setStuBusy] = useState(false);
+  const [locStatus, setLocStatus] = useState<'idle' | 'checking' | 'granted' | 'denied' | 'unavailable'>('idle');
+  const [locFix, setLocFix] = useState<StudentLocationFix | null>(null);
+  const [locMessage, setLocMessage] = useState('');
+
+  // Student registration + OTP state
+  const [regStep, setRegStep] = useState<'details' | 'otp'>('details');
+  const [regName, setRegName] = useState('');
+  const [regMatric, setRegMatric] = useState('');
+  const [regDept, setRegDept] = useState('Computer Science');
+  const [regCustomDept, setRegCustomDept] = useState('');
+  const [regLevel, setRegLevel] = useState('100 Level');
+  const [regEmail, setRegEmail] = useState('');
+  const [regPhone, setRegPhone] = useState('');
+  const [regPassword, setRegPassword] = useState('');
+  const [regConfirmPassword, setRegConfirmPassword] = useState('');
+  const [regChannel, setRegChannel] = useState<'email' | 'phone'>('email');
+  const [regOtpInfo, setRegOtpInfo] = useState<StudentRegistrationOTPResponse | null>(null);
+  const [regOtpCode, setRegOtpCode] = useState('');
+  const [regError, setRegError] = useState('');
+  const [regBusy, setRegBusy] = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
 
   // Teacher form state
   const [teaEmail, setTeaEmail] = useState('');
@@ -70,9 +129,62 @@ export const LoginGateway: React.FC = () => {
     state.itLockout.lockedUntil && Date.now() < state.itLockout.lockedUntil
   );
 
+  const requestStudentLocation = useCallback(() => {
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+      setLocStatus('unavailable');
+      setLocFix(null);
+      setLocMessage('Location services are unavailable in this browser.');
+      return;
+    }
+    setLocStatus('checking');
+    setLocMessage('Checking location permission…');
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setLocFix({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracyMeters: Number.isFinite(pos.coords.accuracy) ? Math.round(pos.coords.accuracy) : null,
+          capturedAt: Date.now(),
+        });
+        setLocStatus('granted');
+        setLocMessage(
+          `Location active (${pos.coords.accuracy ? `±${Math.round(pos.coords.accuracy)}m` : 'GPS ready'})`
+        );
+        setStuError('');
+      },
+      (err) => {
+        setLocFix(null);
+        if (err.code === err.PERMISSION_DENIED) {
+          setLocStatus('denied');
+          setLocMessage('Location permission is blocked. Enable location in browser settings to sign in.');
+        } else if (err.code === err.POSITION_UNAVAILABLE) {
+          setLocStatus('unavailable');
+          setLocMessage('Turn on your device GPS / location services and tap Retry.');
+        } else {
+          setLocStatus('denied');
+          setLocMessage('Location request timed out. Make sure location is turned on and retry.');
+        }
+      },
+      { enableHighAccuracy: false, timeout: 8000, maximumAge: 30_000 }
+    );
+  }, []);
+
+  useEffect(() => {
+    if (selectedPortal === 'student' && locStatus === 'idle') {
+      requestStudentLocation();
+    }
+  }, [selectedPortal, locStatus, requestStudentLocation]);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const t = window.setTimeout(() => setResendCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => window.clearTimeout(t);
+  }, [resendCooldown]);
+
   const openPortal = (role: UserRole) => {
     setSelectedPortal(role);
     setStuError('');
+    setRegError('');
     setTeaError('');
     setItError('');
     setItSetupError('');
@@ -84,15 +196,111 @@ export const LoginGateway: React.FC = () => {
     setTeaPreviewCode('');
     setItChallengeId('');
     setItPreviewCode('');
+    if (role === 'student') {
+      setStudentMode('login');
+      setRegStep('details');
+      setRegOtpCode('');
+      setRegOtpInfo(null);
+      setLocStatus('idle');
+    }
   };
 
   const handleStudentSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (locStatus !== 'granted' || !locFix) {
+      setStuError('Turn on location access before signing in as a student.');
+      requestStudentLocation();
+      return;
+    }
+    if (Date.now() - locFix.capturedAt > 90_000) {
+      setStuError('Location check expired. Refreshing location—please tap sign in again once active.');
+      requestStudentLocation();
+      return;
+    }
     setStuBusy(true);
     setStuError('');
-    const res = await loginStudent(stuId, stuPass, simulateNewDevice);
+    const res = await loginStudent(stuId, stuPass, simulateNewDevice, locFix);
     setStuBusy(false);
     if (!res.ok) setStuError(res.error ?? 'Sign-in failed.');
+  };
+
+  const handleRegStart = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const resolvedDept = regDept === 'Other' ? regCustomDept.trim() : regDept;
+    if (!regName.trim() || !regMatric.trim() || !resolvedDept || !regEmail.trim() || !regPhone.trim()) {
+      setRegError('Please fill in your name, matriculation number, department, email, and phone number.');
+      return;
+    }
+    if (regPassword.length < 8) {
+      setRegError('Password must be at least 8 characters.');
+      return;
+    }
+    if (regPassword !== regConfirmPassword) {
+      setRegError('Passwords do not match.');
+      return;
+    }
+    setRegBusy(true);
+    setRegError('');
+    const res = await startStudentRegistration({
+      name: regName.trim(),
+      matricNumber: regMatric.trim(),
+      department: resolvedDept,
+      level: regLevel,
+      email: regEmail.trim(),
+      phone: regPhone.trim(),
+      password: regPassword,
+      confirmPassword: regConfirmPassword,
+      otpChannel: regChannel,
+    });
+    setRegBusy(false);
+    if (!res.ok || !res.otp) {
+      setRegError(res.error ?? 'Unable to send one-time code.');
+      return;
+    }
+    setRegOtpInfo(res.otp);
+    setRegOtpCode('');
+    setRegStep('otp');
+    setResendCooldown(20);
+  };
+
+  const handleRegResend = async (switchChannel?: 'email' | 'phone') => {
+    if (!regOtpInfo) return;
+    setRegBusy(true);
+    setRegError('');
+    const res = await resendStudentRegistrationOTP(regOtpInfo.challengeId, switchChannel);
+    setRegBusy(false);
+    if (!res.ok || !res.otp) {
+      setRegError(res.error ?? 'Unable to resend code.');
+      return;
+    }
+    setRegOtpInfo(res.otp);
+    setRegChannel(res.otp.channel);
+    setRegOtpCode('');
+    setResendCooldown(20);
+  };
+
+  const handleRegVerify = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!regOtpInfo) return;
+    if (regOtpCode.trim().length !== 6) {
+      setRegError('Enter the 6-digit one-time code.');
+      return;
+    }
+    if (locStatus !== 'granted' || !locFix) {
+      setRegError('Turn on location access to finish student registration and sign in.');
+      requestStudentLocation();
+      return;
+    }
+    if (Date.now() - locFix.capturedAt > 90_000) {
+      setRegError('Location check expired. Refreshing location—please submit again once active.');
+      requestStudentLocation();
+      return;
+    }
+    setRegBusy(true);
+    setRegError('');
+    const res = await verifyStudentRegistration(regOtpInfo.challengeId, regOtpCode.trim(), locFix);
+    setRegBusy(false);
+    if (!res.ok) setRegError(res.error ?? 'Verification failed.');
   };
 
   const handleTeacherCreds = async (e: React.FormEvent) => {
@@ -549,131 +757,677 @@ export const LoginGateway: React.FC = () => {
               {/* Right tailored authentication form */}
               <div className="lg:col-span-7 vr-surface rounded-2xl p-7 sm:p-8 flex flex-col justify-center">
                 {selectedPortal === 'student' && (
-                  <form onSubmit={handleStudentSubmit} className="space-y-5">
-                    <div className="flex items-center justify-between gap-3">
-                      <h2
-                        className="font-display text-lg font-semibold"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
-                        Verify student account
-                      </h2>
+                  <div className="space-y-5">
+                    {/* Segmented Sign In / Register New Student switcher */}
+                    <div
+                      className="grid grid-cols-2 p-1 rounded-xl border"
+                      style={{
+                        backgroundColor: 'var(--bg-surface-alt)',
+                        borderColor: 'var(--border-subtle)',
+                      }}
+                    >
                       <button
                         type="button"
                         onClick={() => {
-                          setStuId(DEMO_ACCOUNTS.student.email);
-                          setStuPass(DEMO_ACCOUNTS.student.password);
+                          setStudentMode('login');
                           setStuError('');
                         }}
-                        className="text-xs font-semibold cursor-pointer whitespace-nowrap"
-                        style={{ color: 'var(--accent-text)' }}
+                        className="h-9 rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors"
+                        style={
+                          studentMode === 'login'
+                            ? {
+                                backgroundColor: 'var(--bg-surface)',
+                                color: 'var(--text-primary)',
+                                boxShadow: '0 1px 2px rgba(0,0,0,0.08)',
+                              }
+                            : { color: 'var(--text-muted)' }
+                        }
                       >
-                        Fill demo credentials
+                        <UserCheck className="w-3.5 h-3.5" />
+                        Sign in
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStudentMode('register');
+                          setRegError('');
+                        }}
+                        className="h-9 rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors"
+                        style={
+                          studentMode === 'register'
+                            ? {
+                                backgroundColor: 'var(--bg-surface)',
+                                color: 'var(--text-primary)',
+                                boxShadow: '0 1px 2px rgba(0,0,0,0.08)',
+                              }
+                            : { color: 'var(--text-muted)' }
+                        }
+                      >
+                        <UserPlus className="w-3.5 h-3.5" />
+                        Register new student
                       </button>
                     </div>
 
-                    <div className="space-y-1.5">
-                      <label
-                        htmlFor="stu-id"
-                        className="block text-xs font-medium"
-                        style={{ color: 'var(--text-secondary)' }}
-                      >
-                        University email or student ID
-                      </label>
-                      <input
-                        id="stu-id"
-                        type="text"
-                        value={stuId}
-                        onChange={(e) => setStuId(e.target.value)}
-                        placeholder="maya.lin@university.edu or STU-20418"
-                        className="w-full h-11 px-3.5 rounded-xl text-sm border"
-                        style={{
-                          backgroundColor: 'var(--bg-surface-alt)',
-                          borderColor: 'var(--border-subtle)',
-                          color: 'var(--text-primary)',
-                        }}
-                      />
-                    </div>
+                    {studentMode === 'login' ? (
+                      <form onSubmit={handleStudentSubmit} className="space-y-5">
+                        <div className="flex items-center justify-between gap-3">
+                          <h2
+                            className="font-display text-lg font-semibold"
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            Verify student account
+                          </h2>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStuId(DEMO_ACCOUNTS.student.email);
+                              setStuPass(DEMO_ACCOUNTS.student.password);
+                              setStuError('');
+                            }}
+                            className="text-xs font-semibold cursor-pointer whitespace-nowrap"
+                            style={{ color: 'var(--accent-text)' }}
+                          >
+                            Fill demo credentials
+                          </button>
+                        </div>
 
-                    <div className="space-y-1.5">
-                      <label
-                        htmlFor="stu-pass"
-                        className="block text-xs font-medium"
-                        style={{ color: 'var(--text-secondary)' }}
-                      >
-                        Password
-                      </label>
-                      <input
-                        id="stu-pass"
-                        type="password"
-                        value={stuPass}
-                        onChange={(e) => setStuPass(e.target.value)}
-                        placeholder="Enter password"
-                        className="w-full h-11 px-3.5 rounded-xl text-sm border"
-                        style={{
-                          backgroundColor: 'var(--bg-surface-alt)',
-                          borderColor: 'var(--border-subtle)',
-                          color: 'var(--text-primary)',
-                        }}
-                      />
-                    </div>
+                        <div className="space-y-1.5">
+                          <label
+                            htmlFor="stu-id"
+                            className="block text-xs font-medium"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            Email, matriculation number, or phone
+                          </label>
+                          <input
+                            id="stu-id"
+                            type="text"
+                            value={stuId}
+                            onChange={(e) => setStuId(e.target.value)}
+                            placeholder="maya.lin@university.edu, CSC/2023/041, or +234..."
+                            className="w-full h-11 px-3.5 rounded-xl text-sm border"
+                            style={{
+                              backgroundColor: 'var(--bg-surface-alt)',
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--text-primary)',
+                            }}
+                          />
+                        </div>
 
-                    {/* Device Fingerprint Simulation Toggle */}
-                    <label
-                      className="flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer"
-                      style={{
-                        backgroundColor: 'var(--bg-surface-alt)',
-                        borderColor: simulateNewDevice
-                          ? 'var(--status-warn)'
-                          : 'var(--border-subtle)',
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={simulateNewDevice}
-                        onChange={(e) => setSimulateNewDevice(e.target.checked)}
-                        className="mt-0.5 accent-[#facc15]"
-                      />
-                      <div className="text-xs leading-relaxed">
-                        <span
-                          className="font-semibold block"
-                          style={{ color: 'var(--text-primary)' }}
+                        <div className="space-y-1.5">
+                          <label
+                            htmlFor="stu-pass"
+                            className="block text-xs font-medium"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            Password
+                          </label>
+                          <input
+                            id="stu-pass"
+                            type="password"
+                            value={stuPass}
+                            onChange={(e) => setStuPass(e.target.value)}
+                            placeholder="Enter password"
+                            className="w-full h-11 px-3.5 rounded-xl text-sm border"
+                            style={{
+                              backgroundColor: 'var(--bg-surface-alt)',
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--text-primary)',
+                            }}
+                          />
+                        </div>
+
+                        {/* Device Fingerprint Simulation Toggle */}
+                        <label
+                          className="flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer"
+                          style={{
+                            backgroundColor: 'var(--bg-surface-alt)',
+                            borderColor: simulateNewDevice
+                              ? 'var(--status-warn)'
+                              : 'var(--border-subtle)',
+                          }}
                         >
-                          Simulate sign-in from an unrecognized phone
-                        </span>
-                        <span style={{ color: 'var(--text-muted)' }}>
-                          {simulateNewDevice
-                            ? 'Triggers the Device Re-Bind flow immediately after sign-in.'
-                            : 'Hardware hash sha256:8f4c...d19a matches your bound device.'}
-                        </span>
-                      </div>
-                    </label>
+                          <input
+                            type="checkbox"
+                            checked={simulateNewDevice}
+                            onChange={(e) => setSimulateNewDevice(e.target.checked)}
+                            className="mt-0.5 accent-[#facc15]"
+                          />
+                          <div className="text-xs leading-relaxed">
+                            <span
+                              className="font-semibold block"
+                              style={{ color: 'var(--text-primary)' }}
+                            >
+                              Simulate sign-in from an unrecognized phone
+                            </span>
+                            <span style={{ color: 'var(--text-muted)' }}>
+                              {simulateNewDevice
+                                ? 'Triggers the Device Re-Bind flow immediately after sign-in.'
+                                : 'Hardware hash sha256:8f4c...d19a matches your bound device.'}
+                            </span>
+                          </div>
+                        </label>
 
-                    {stuError && (
-                      <p
-                        className="text-xs flex items-center gap-2 font-medium"
-                        style={{ color: 'var(--status-err)' }}
-                      >
-                        <AlertCircle className="w-4 h-4 shrink-0" />
-                        {stuError}
-                      </p>
+                        {/* Required Pre-Login Location Gate */}
+                        <div
+                          className="p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                          style={{
+                            backgroundColor:
+                              locStatus === 'granted'
+                                ? 'var(--bg-surface-alt)'
+                                : locStatus === 'denied' || locStatus === 'unavailable'
+                                ? 'var(--status-err-soft)'
+                                : 'var(--bg-surface-alt)',
+                            borderColor:
+                              locStatus === 'granted'
+                                ? 'var(--status-ok)'
+                                : locStatus === 'denied' || locStatus === 'unavailable'
+                                ? 'var(--status-err)'
+                                : 'var(--border-subtle)',
+                          }}
+                        >
+                          <div className="flex items-start gap-2.5 text-xs min-w-0">
+                            {locStatus === 'granted' ? (
+                              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" style={{ color: 'var(--status-ok)' }} />
+                            ) : (
+                              <MapPin
+                                className="w-4 h-4 shrink-0 mt-0.5"
+                                style={{
+                                  color:
+                                    locStatus === 'denied' || locStatus === 'unavailable'
+                                      ? 'var(--status-err)'
+                                      : 'var(--accent-text)',
+                                }}
+                              />
+                            )}
+                            <div className="space-y-0.5 min-w-0">
+                              <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                                {locStatus === 'granted'
+                                  ? 'Location verified for sign-in'
+                                  : locStatus === 'checking'
+                                  ? 'Checking device location…'
+                                  : 'Location required to sign in'}
+                              </p>
+                              <p style={{ color: 'var(--text-secondary)' }}>
+                                {locMessage || 'Enable location access so attendance checks can run cleanly.'}
+                              </p>
+                            </div>
+                          </div>
+                          {locStatus !== 'granted' && (
+                            <button
+                              type="button"
+                              onClick={requestStudentLocation}
+                              disabled={locStatus === 'checking'}
+                              className="h-9 px-3 rounded-lg text-xs font-semibold border cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-60"
+                              style={{
+                                borderColor: 'var(--border-strong)',
+                                backgroundColor: 'var(--bg-surface)',
+                                color: 'var(--text-primary)',
+                              }}
+                            >
+                              <RefreshCw className={`w-3.5 h-3.5 ${locStatus === 'checking' ? 'animate-spin' : ''}`} />
+                              {locStatus === 'checking' ? 'Checking' : 'Enable location'}
+                            </button>
+                          )}
+                        </div>
+
+                        {stuError && (
+                          <p
+                            className="text-xs flex items-center gap-2 font-medium"
+                            style={{ color: 'var(--status-err)' }}
+                          >
+                            <AlertCircle className="w-4 h-4 shrink-0" />
+                            {stuError}
+                          </p>
+                        )}
+
+                        <button
+                          type="submit"
+                          disabled={stuBusy || locStatus !== 'granted'}
+                          className="vr-btn-primary w-full h-12 rounded-xl text-sm cursor-pointer inline-flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          <UserCheck className="w-4 h-4" />
+                          {stuBusy
+                            ? 'Verifying...'
+                            : locStatus === 'granted'
+                            ? 'Sign in as Student'
+                            : 'Turn on location to sign in'}
+                        </button>
+
+                        <p
+                          className="text-xs font-mono-tabular"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          Demo: {DEMO_ACCOUNTS.student.email} · {DEMO_ACCOUNTS.student.universityId}
+                        </p>
+                      </form>
+                    ) : regStep === 'details' ? (
+                      <form onSubmit={handleRegStart} className="space-y-4">
+                        <div className="space-y-1">
+                          <h2
+                            className="font-display text-lg font-semibold"
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            Create student account
+                          </h2>
+                          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                            Enter your academic details. We’ll verify your account with a one-time 6-digit OTP before activating it.
+                          </p>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                          <div className="space-y-1 sm:col-span-2">
+                            <label htmlFor="reg-name" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                              Full name
+                            </label>
+                            <input
+                              id="reg-name"
+                              type="text"
+                              value={regName}
+                              onChange={(e) => setRegName(e.target.value)}
+                              placeholder="e.g., Adewale Ogunleye"
+                              className="w-full h-10 px-3.5 rounded-xl text-sm border"
+                              style={{
+                                backgroundColor: 'var(--bg-surface-alt)',
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-primary)',
+                              }}
+                            />
+                          </div>
+
+                          <div className="space-y-1">
+                            <label htmlFor="reg-matric" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                              Matriculation number
+                            </label>
+                            <input
+                              id="reg-matric"
+                              type="text"
+                              value={regMatric}
+                              onChange={(e) => setRegMatric(e.target.value.toUpperCase())}
+                              placeholder="CSC/2023/041"
+                              className="w-full h-10 px-3.5 rounded-xl text-sm font-mono-tabular border"
+                              style={{
+                                backgroundColor: 'var(--bg-surface-alt)',
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-primary)',
+                              }}
+                            />
+                          </div>
+
+                          <div className="space-y-1">
+                            <label htmlFor="reg-level" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                              Level
+                            </label>
+                            <select
+                              id="reg-level"
+                              value={regLevel}
+                              onChange={(e) => setRegLevel(e.target.value)}
+                              className="w-full h-10 px-3 rounded-xl text-sm border"
+                              style={{
+                                backgroundColor: 'var(--bg-surface-alt)',
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-primary)',
+                              }}
+                            >
+                              {LEVELS.map((lvl) => (
+                                <option key={lvl} value={lvl}>
+                                  {lvl}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className={`space-y-1 ${regDept === 'Other' ? '' : 'sm:col-span-2'}`}>
+                            <label htmlFor="reg-dept" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                              Department
+                            </label>
+                            <select
+                              id="reg-dept"
+                              value={regDept}
+                              onChange={(e) => setRegDept(e.target.value)}
+                              className="w-full h-10 px-3 rounded-xl text-sm border"
+                              style={{
+                                backgroundColor: 'var(--bg-surface-alt)',
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-primary)',
+                              }}
+                            >
+                              {DEPARTMENTS.map((d) => (
+                                <option key={d} value={d}>
+                                  {d}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          {regDept === 'Other' && (
+                            <div className="space-y-1">
+                              <label htmlFor="reg-dept-custom" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                                Specify department
+                              </label>
+                              <input
+                                id="reg-dept-custom"
+                                type="text"
+                                value={regCustomDept}
+                                onChange={(e) => setRegCustomDept(e.target.value)}
+                                placeholder="Enter department"
+                                className="w-full h-10 px-3.5 rounded-xl text-sm border"
+                                style={{
+                                  backgroundColor: 'var(--bg-surface-alt)',
+                                  borderColor: 'var(--border-subtle)',
+                                  color: 'var(--text-primary)',
+                                }}
+                              />
+                            </div>
+                          )}
+
+                          <div className="space-y-1">
+                            <label htmlFor="reg-email" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                              Email address
+                            </label>
+                            <input
+                              id="reg-email"
+                              type="email"
+                              value={regEmail}
+                              onChange={(e) => setRegEmail(e.target.value)}
+                              placeholder="you@university.edu"
+                              className="w-full h-10 px-3.5 rounded-xl text-sm border"
+                              style={{
+                                backgroundColor: 'var(--bg-surface-alt)',
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-primary)',
+                              }}
+                            />
+                          </div>
+
+                          <div className="space-y-1">
+                            <label htmlFor="reg-phone" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                              Phone number
+                            </label>
+                            <input
+                              id="reg-phone"
+                              type="tel"
+                              value={regPhone}
+                              onChange={(e) => setRegPhone(e.target.value)}
+                              placeholder="+234 801 234 5678"
+                              className="w-full h-10 px-3.5 rounded-xl text-sm font-mono-tabular border"
+                              style={{
+                                backgroundColor: 'var(--bg-surface-alt)',
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-primary)',
+                              }}
+                            />
+                          </div>
+
+                          <div className="space-y-1">
+                            <label htmlFor="reg-pass" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                              Password (min 8 chars)
+                            </label>
+                            <input
+                              id="reg-pass"
+                              type="password"
+                              value={regPassword}
+                              onChange={(e) => setRegPassword(e.target.value)}
+                              placeholder="Create password"
+                              className="w-full h-10 px-3.5 rounded-xl text-sm border"
+                              style={{
+                                backgroundColor: 'var(--bg-surface-alt)',
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-primary)',
+                              }}
+                            />
+                          </div>
+
+                          <div className="space-y-1">
+                            <label htmlFor="reg-pass2" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                              Confirm password
+                            </label>
+                            <input
+                              id="reg-pass2"
+                              type="password"
+                              value={regConfirmPassword}
+                              onChange={(e) => setRegConfirmPassword(e.target.value)}
+                              placeholder="Repeat password"
+                              className="w-full h-10 px-3.5 rounded-xl text-sm border"
+                              style={{
+                                backgroundColor: 'var(--bg-surface-alt)',
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-primary)',
+                              }}
+                            />
+                          </div>
+                        </div>
+
+                        {/* Choose where to receive the one-time OTP */}
+                        <div className="space-y-2">
+                          <span className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                            Send one-time OTP code to
+                          </span>
+                          <div className="grid grid-cols-2 gap-2.5">
+                            <button
+                              type="button"
+                              onClick={() => setRegChannel('email')}
+                              className="h-10 px-3 rounded-xl text-xs font-semibold border cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors"
+                              style={{
+                                backgroundColor: regChannel === 'email' ? 'var(--accent-soft)' : 'var(--bg-surface-alt)',
+                                borderColor: regChannel === 'email' ? 'var(--accent)' : 'var(--border-subtle)',
+                                color: regChannel === 'email' ? 'var(--accent-text)' : 'var(--text-secondary)',
+                              }}
+                            >
+                              <Mail className="w-3.5 h-3.5" />
+                              Email OTP
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setRegChannel('phone')}
+                              className="h-10 px-3 rounded-xl text-xs font-semibold border cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors"
+                              style={{
+                                backgroundColor: regChannel === 'phone' ? 'var(--accent-soft)' : 'var(--bg-surface-alt)',
+                                borderColor: regChannel === 'phone' ? 'var(--accent)' : 'var(--border-subtle)',
+                                color: regChannel === 'phone' ? 'var(--accent-text)' : 'var(--text-secondary)',
+                              }}
+                            >
+                              <MessageSquare className="w-3.5 h-3.5" />
+                              Phone SMS OTP
+                            </button>
+                          </div>
+                          {regChannel === 'email' && (
+                            <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                              After sending, check both your inbox and your Spam / Junk folder.
+                            </p>
+                          )}
+                        </div>
+
+                        {regError && (
+                          <p
+                            className="text-xs flex items-center gap-2 font-medium"
+                            style={{ color: 'var(--status-err)' }}
+                          >
+                            <AlertCircle className="w-4 h-4 shrink-0" />
+                            {regError}
+                          </p>
+                        )}
+
+                        <button
+                          type="submit"
+                          disabled={regBusy}
+                          className="vr-btn-primary w-full h-11 rounded-xl text-sm cursor-pointer inline-flex items-center justify-center gap-2 disabled:opacity-50"
+                        >
+                          {regChannel === 'email' ? <Mail className="w-4 h-4" /> : <MessageSquare className="w-4 h-4" />}
+                          {regBusy ? 'Sending OTP…' : `Send one-time OTP to ${regChannel === 'email' ? 'email' : 'phone'}`}
+                        </button>
+                      </form>
+                    ) : (
+                      <form onSubmit={handleRegVerify} className="space-y-4">
+                        <div className="space-y-1.5">
+                          <h2
+                            className="font-display text-lg font-semibold"
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            Verify one-time code
+                          </h2>
+                          <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                            Enter the 6-digit OTP sent to{' '}
+                            <span className="font-mono-tabular font-semibold" style={{ color: 'var(--text-primary)' }}>
+                              {regOtpInfo?.maskedDestination}
+                            </span>{' '}
+                            ({regOtpInfo?.channel === 'phone' ? 'SMS' : 'Email'}).
+                          </p>
+                        </div>
+
+                        {/* Spam / Junk folder reminder */}
+                        <div
+                          className="p-3 rounded-xl border text-xs leading-relaxed space-y-1"
+                          style={{
+                            backgroundColor: 'var(--accent-soft)',
+                            borderColor: 'var(--accent)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          <p className="font-semibold" style={{ color: 'var(--accent-text)' }}>
+                            {regOtpInfo?.channel === 'email'
+                              ? 'Didn’t see the email? Check your Spam or Junk folder.'
+                              : 'Didn’t get the SMS? You can resend or switch to Email OTP.'}
+                          </p>
+                          <p style={{ color: 'var(--text-secondary)' }}>
+                            {regOtpInfo?.spamNotice}
+                          </p>
+                          {regOtpInfo?.deliveryMode === 'preview' && regOtpInfo.previewCode && (
+                            <p className="pt-1 font-mono-tabular">
+                              Preview code:{' '}
+                              <span className="font-bold" style={{ color: 'var(--accent-text)' }}>
+                                {regOtpInfo.previewCode}
+                              </span>{' '}
+                              <span className="font-sans text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                (configure email/SMS secrets in Settings → Secrets for live delivery)
+                              </span>
+                            </p>
+                          )}
+                        </div>
+
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={6}
+                          value={regOtpCode}
+                          onChange={(e) => setRegOtpCode(e.target.value.replace(/\D/g, ''))}
+                          placeholder="000000"
+                          className="w-full h-12 px-4 rounded-xl text-lg font-mono-tabular tracking-[0.4em] text-center border"
+                          style={{
+                            backgroundColor: 'var(--bg-surface-alt)',
+                            borderColor: 'var(--border-subtle)',
+                            color: 'var(--text-primary)',
+                          }}
+                        />
+
+                        {/* Location gate before finishing registration & signing in */}
+                        <div
+                          className="p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                          style={{
+                            backgroundColor:
+                              locStatus === 'denied' || locStatus === 'unavailable'
+                                ? 'var(--status-err-soft)'
+                                : 'var(--bg-surface-alt)',
+                            borderColor:
+                              locStatus === 'granted'
+                                ? 'var(--status-ok)'
+                                : locStatus === 'denied' || locStatus === 'unavailable'
+                                ? 'var(--status-err)'
+                                : 'var(--border-subtle)',
+                          }}
+                        >
+                          <div className="flex items-center gap-2 text-xs">
+                            {locStatus === 'granted' ? (
+                              <CheckCircle2 className="w-4 h-4 shrink-0" style={{ color: 'var(--status-ok)' }} />
+                            ) : (
+                              <MapPin className="w-4 h-4 shrink-0" style={{ color: 'var(--accent-text)' }} />
+                            )}
+                            <span style={{ color: 'var(--text-secondary)' }}>
+                              {locStatus === 'granted'
+                                ? 'Location active for student sign-in'
+                                : 'Turn on location access to finish signing in'}
+                            </span>
+                          </div>
+                          {locStatus !== 'granted' && (
+                            <button
+                              type="button"
+                              onClick={requestStudentLocation}
+                              disabled={locStatus === 'checking'}
+                              className="h-8 px-2.5 rounded-lg text-xs font-semibold border cursor-pointer whitespace-nowrap"
+                              style={{
+                                borderColor: 'var(--border-strong)',
+                                backgroundColor: 'var(--bg-surface)',
+                                color: 'var(--text-primary)',
+                              }}
+                            >
+                              {locStatus === 'checking' ? 'Checking…' : 'Enable location'}
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <button
+                            type="button"
+                            disabled={regBusy || resendCooldown > 0}
+                            onClick={() => handleRegResend()}
+                            className="font-semibold cursor-pointer disabled:opacity-50"
+                            style={{ color: 'var(--accent-text)' }}
+                          >
+                            {resendCooldown > 0 ? `Resend code in ${resendCooldown}s` : 'Resend OTP code'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={regBusy || resendCooldown > 0}
+                            onClick={() =>
+                              handleRegResend(regOtpInfo?.channel === 'email' ? 'phone' : 'email')
+                            }
+                            className="cursor-pointer disabled:opacity-50"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            Send to {regOtpInfo?.channel === 'email' ? 'phone SMS' : 'email'} instead
+                          </button>
+                        </div>
+
+                        {regError && (
+                          <p
+                            className="text-xs flex items-center gap-2 font-medium"
+                            style={{ color: 'var(--status-err)' }}
+                          >
+                            <AlertCircle className="w-4 h-4 shrink-0" />
+                            {regError}
+                          </p>
+                        )}
+
+                        <div className="flex gap-3">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRegStep('details');
+                              setRegError('');
+                            }}
+                            className="h-11 px-4 rounded-xl text-sm font-medium border cursor-pointer"
+                            style={{
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--text-secondary)',
+                            }}
+                          >
+                            Edit details
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={regBusy || locStatus !== 'granted'}
+                            className="vr-btn-primary flex-1 h-11 rounded-xl text-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                          >
+                            {regBusy
+                              ? 'Verifying…'
+                              : locStatus === 'granted'
+                              ? 'Verify OTP & create account'
+                              : 'Enable location to continue'}
+                          </button>
+                        </div>
+                      </form>
                     )}
-
-                    <button
-                      type="submit"
-                      disabled={stuBusy}
-                      className="vr-btn-primary w-full h-12 rounded-xl text-sm cursor-pointer inline-flex items-center justify-center gap-2 disabled:opacity-60"
-                    >
-                      <UserCheck className="w-4 h-4" />
-                      {stuBusy ? 'Verifying...' : 'Sign in as Student'}
-                    </button>
-
-                    <p
-                      className="text-xs font-mono-tabular"
-                      style={{ color: 'var(--text-muted)' }}
-                    >
-                      Demo: {DEMO_ACCOUNTS.student.email} · {DEMO_ACCOUNTS.student.universityId}
-                    </p>
-                  </form>
+                  </div>
                 )}
 
                 {selectedPortal === 'teacher' && (

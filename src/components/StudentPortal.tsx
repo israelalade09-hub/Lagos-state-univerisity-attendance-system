@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Ban,
@@ -105,6 +105,12 @@ export const StudentPortal: React.FC = () => {
   const [nearRoom, setNearRoom] = useState(true);
   const [simExpiredQr, setSimExpiredQr] = useState(false);
   const [simDeviceMismatch, setSimDeviceMismatch] = useState(false);
+  const [bgLocStatus, setBgLocStatus] = useState<'idle' | 'checking' | 'verified' | 'failed'>('idle');
+  const [bgLocDetail, setBgLocDetail] = useState('');
+  const [bgLocMethod, setBgLocMethod] = useState('BLE verified');
+  const faceVerifiedRef = useRef(false);
+  const bgLocStatusRef = useRef<'idle' | 'checking' | 'verified' | 'failed'>('idle');
+  const bgLocErrorRef = useRef<string>('');
 
   // Device Re-Bind state
   const [rebindOpen, setRebindOpen] = useState(state.pendingRebindRedirect);
@@ -176,6 +182,49 @@ export const StudentPortal: React.FC = () => {
     );
   }, [state.attendance, primarySession, auth.userId]);
 
+  const runBackgroundProximity = useCallback(
+    async (activeFlowId: string, advanceIfFaceDone: boolean): Promise<boolean> => {
+      if (!primarySession) return false;
+      bgLocStatusRef.current = 'checking';
+      bgLocErrorRef.current = '';
+      setBgLocStatus('checking');
+      setBgLocDetail(`Checking ${primarySession.room} in background…`);
+      try {
+        const res = await api.verifyCheckInLocation(
+          activeFlowId,
+          nearRoom ? primarySession.beaconUuid : null
+        );
+        bgLocStatusRef.current = 'verified';
+        setBgLocStatus('verified');
+        setBgLocMethod(res.method === 'ble_beacon' ? 'BLE verified (bg)' : 'GPS verified (bg)');
+        setBgLocDetail(`Room verified (${primarySession.room})`);
+        if (advanceIfFaceDone && faceVerifiedRef.current) {
+          setStep(2);
+        }
+        return true;
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : `Move within ${state.policySettings.beaconRadiusMeters} meters of ${primarySession.room}.`;
+        bgLocStatusRef.current = 'failed';
+        bgLocErrorRef.current = msg;
+        setBgLocStatus('failed');
+        setBgLocDetail(msg);
+        if (advanceIfFaceDone && faceVerifiedRef.current) {
+          setFailure({
+            step: 1,
+            title: 'We couldn’t verify your location',
+            message: msg,
+            actionLabel: 'Retry location',
+          });
+        }
+        return false;
+      }
+    },
+    [primarySession, nearRoom, state.policySettings.beaconRadiusMeters]
+  );
+
   const startCheckIn = async () => {
     if (!primarySession || primarySession.status !== 'live') return;
     setFailure(null);
@@ -183,17 +232,29 @@ export const StudentPortal: React.FC = () => {
     setSimDeviceMismatch(false);
     setLivenessPhase('look');
     setFaceScore(null);
+    setRedeemedQrId(null);
+    faceVerifiedRef.current = false;
+    bgLocStatusRef.current = 'idle';
+    bgLocErrorRef.current = '';
+    setBgLocStatus('idle');
+    setBgLocDetail('');
+
     try {
       const challenge = await api.startCheckInChallenge(primarySession.id);
       setFlowId(challenge.flowId);
+      setCheckInOpen(true);
+
       if (challenge.degradedMode) {
-        // Server marks face step as bypassed in graceful degradation mode
+        // Server marks face step as bypassed in graceful degradation mode; run proximity in background on QR step
         await api.verifyCheckInFace(challenge.flowId);
+        faceVerifiedRef.current = true;
         setStep(2);
+        void runBackgroundProximity(challenge.flowId, false);
       } else {
         setStep(1);
+        // Kick off room beacon / GPS proximity immediately in the background during facial verification
+        void runBackgroundProximity(challenge.flowId, true);
       }
-      setCheckInOpen(true);
     } catch (err) {
       pushToast('Cannot start check-in', err instanceof Error ? err.message : undefined, 'warn');
     }
@@ -207,10 +268,25 @@ export const StudentPortal: React.FC = () => {
       const vector = simulateFail ? makeEmbeddingVector(seed + 17) : makeEmbeddingVector(seed);
       const res = await api.verifyCheckInFace(flowId, vector, simulateFail);
       setFaceScore(res.faceScore);
+      faceVerifiedRef.current = true;
       setLivenessPhase('done');
-      window.setTimeout(() => setStep(2), 450);
+
+      if (bgLocStatusRef.current === 'verified') {
+        window.setTimeout(() => setStep(2), 350);
+      } else if (bgLocStatusRef.current === 'failed') {
+        setFailure({
+          step: 1,
+          title: 'We couldn’t verify your location',
+          message:
+            bgLocErrorRef.current ||
+            `Move within ${state.policySettings.beaconRadiusMeters} meters of ${primarySession?.room ?? 'the classroom'}.`,
+          actionLabel: 'Retry location',
+        });
+      }
+      // If still 'checking', runBackgroundProximity auto-advances when it resolves
     } catch (err) {
       await refreshBootstrap();
+      faceVerifiedRef.current = false;
       setLivenessPhase('look');
       setFailure({
         step: 1,
@@ -226,14 +302,29 @@ export const StudentPortal: React.FC = () => {
   };
 
   const runQrScan = async () => {
-    if (!flowId) return;
+    if (!flowId || !primarySession) return;
+    // Ensure background location finished before redeeming QR
+    if (bgLocStatusRef.current !== 'verified') {
+      const locOk = await runBackgroundProximity(flowId, false);
+      if (!locOk) {
+        setFailure({
+          step: 2,
+          title: 'We couldn’t verify your location',
+          message:
+            bgLocErrorRef.current ||
+            `Move within ${state.policySettings.beaconRadiusMeters} meters of ${primarySession.room}.`,
+          actionLabel: 'Retry location',
+        });
+        return;
+      }
+    }
+
     try {
       const res = await api.verifyCheckInQR(flowId, {
         useActiveProjectorToken: true,
         simulateReplay: simExpiredQr,
       });
       setRedeemedQrId(res.qrTokenId);
-      setStep(3);
     } catch (err) {
       await refreshBootstrap();
       setFailure({
@@ -246,35 +337,19 @@ export const StudentPortal: React.FC = () => {
         actionLabel: 'Scan current code',
         flagType: 'qr_replay',
       });
-    }
-  };
-
-  const runLocationCheck = async () => {
-    if (!flowId || !primarySession) return;
-    try {
-      await api.verifyCheckInLocation(flowId, nearRoom ? primarySession.beaconUuid : null);
-    } catch (err) {
-      setFailure({
-        step: 3,
-        title: 'We couldn’t verify your location',
-        message:
-          err instanceof Error
-            ? err.message
-            : `Move within ${state.policySettings.beaconRadiusMeters} meters of ${primarySession.room}.`,
-        actionLabel: 'Check location again',
-      });
       return;
     }
 
+    // Immediately finalize device-binding check right after QR redemption (no extra location wait screen!)
     try {
       await api.finalizeCheckIn(flowId, `veriroll-bound-${auth.userId}`, simDeviceMismatch);
       await refreshBootstrap();
       pushToast('Marked present', `${primarySession.courseCode} attendance recorded.`, 'ok');
-      setStep(4);
+      setStep(3);
     } catch (err) {
       await refreshBootstrap();
       setFailure({
-        step: 4,
+        step: 3,
         title: 'Unrecognized device blocked',
         message:
           err instanceof Error
@@ -286,9 +361,9 @@ export const StudentPortal: React.FC = () => {
     }
   };
 
-  // Auto-dismiss confirmation screen after 3.5 seconds if user doesn't tap Done
+  // Auto-dismiss confirmation screen after 4.5 seconds if user doesn't tap Done
   useEffect(() => {
-    if (checkInOpen && step === 4 && !failure) {
+    if (checkInOpen && step === 3 && !failure) {
       const id = window.setTimeout(() => {
         setCheckInOpen(false);
       }, 4500);
@@ -1113,7 +1188,7 @@ export const StudentPortal: React.FC = () => {
             <div className="sm:hidden pt-2.5 flex justify-center shrink-0">
               <div className="w-10 h-1 rounded-full" style={{ backgroundColor: 'var(--border-strong)' }} />
             </div>
-            {/* 4-Segment Progress Header */}
+            {/* 3-Segment Progress Header (Location runs in background during Face) */}
             <div
               className="px-5 py-4 border-b space-y-3.5 shrink-0"
               style={{ borderColor: 'var(--border-subtle)' }}
@@ -1123,7 +1198,8 @@ export const StudentPortal: React.FC = () => {
                   className="text-xs font-mono-tabular"
                   style={{ color: 'var(--text-muted)' }}
                 >
-                  {primarySession.courseCode} · Step {step} of 4
+                  {primarySession.courseCode} · Step {step} of 3
+                  {step === 1 ? ' (Face + BG Location)' : step === 2 ? ' (Rotating QR)' : ' (Confirmed)'}
                 </span>
                 <button
                   type="button"
@@ -1135,8 +1211,8 @@ export const StudentPortal: React.FC = () => {
                   <X className="w-4 h-4" />
                 </button>
               </div>
-              <div className="grid grid-cols-4 gap-2">
-                {[1, 2, 3, 4].map((seg) => (
+              <div className="grid grid-cols-3 gap-2">
+                {[1, 2, 3].map((seg) => (
                   <div
                     key={seg}
                     className="h-1.5 rounded-full transition-colors duration-200"
@@ -1191,6 +1267,10 @@ export const StudentPortal: React.FC = () => {
                           setTab('device');
                           setRebindOpen(true);
                           setRebindStep('intro');
+                        } else if (failure.actionLabel === 'Retry location' && flowId) {
+                          setNearRoom(true);
+                          setFailure(null);
+                          void runBackgroundProximity(flowId, step === 1);
                         } else {
                           setSimExpiredQr(false);
                           setNearRoom(true);
@@ -1250,15 +1330,64 @@ export const StudentPortal: React.FC = () => {
                     active={checkInOpen && step === 1 && !failure}
                   />
 
+                  {/* Quiet Background Location & BLE Status Line */}
+                  <div
+                    className="px-3.5 py-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs"
+                    style={{
+                      backgroundColor: 'var(--bg-surface-alt)',
+                      borderColor:
+                        bgLocStatus === 'verified'
+                          ? 'var(--status-ok)'
+                          : bgLocStatus === 'failed'
+                          ? 'var(--status-err)'
+                          : 'var(--border-subtle)',
+                    }}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      {bgLocStatus === 'verified' ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--status-ok)' }} />
+                      ) : (
+                        <MapPin
+                          className="w-3.5 h-3.5 shrink-0"
+                          style={{
+                            color: bgLocStatus === 'failed' ? 'var(--status-err)' : 'var(--accent-text)',
+                          }}
+                        />
+                      )}
+                      <span className="truncate" style={{ color: 'var(--text-secondary)' }}>
+                        {bgLocDetail || `Checking ${primarySession.room} in background…`}
+                      </span>
+                    </span>
+                    <span
+                      className="font-mono-tabular font-semibold shrink-0"
+                      style={{
+                        color:
+                          bgLocStatus === 'verified'
+                            ? 'var(--status-ok)'
+                            : bgLocStatus === 'failed'
+                            ? 'var(--status-err)'
+                            : 'var(--text-muted)',
+                      }}
+                    >
+                      {bgLocStatus === 'verified'
+                        ? 'Ready'
+                        : bgLocStatus === 'failed'
+                        ? 'Retry'
+                        : 'BG check'}
+                    </span>
+                  </div>
+
                   <div className="flex flex-col sm:flex-row gap-3">
                     <button
                       type="button"
                       onClick={() => runFaceVerification(false)}
                       disabled={livenessPhase !== 'look'}
-                      className="vr-btn-primary flex-1 h-12 rounded-xl text-sm cursor-pointer"
+                      className="vr-btn-primary flex-1 h-12 rounded-xl text-sm cursor-pointer disabled:opacity-60"
                     >
                       {livenessPhase === 'blink'
                         ? 'Verifying liveness…'
+                        : livenessPhase === 'done' && bgLocStatus === 'checking'
+                        ? 'Finishing proximity check…'
                         : 'Capture & verify face'}
                     </button>
                     <button
@@ -1324,75 +1453,33 @@ export const StudentPortal: React.FC = () => {
                     </span>
                   </div>
 
-                  <label className="flex items-center gap-2.5 text-xs cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
-                    <input
-                      type="checkbox"
-                      checked={simExpiredQr}
-                      onChange={(e) => setSimExpiredQr(e.target.checked)}
-                      className="accent-[#facc15]"
-                    />
-                    Simulate scanning an expired / shared screenshot code
-                  </label>
+                  <div className="space-y-2">
+                    <label className="flex items-center gap-2.5 text-xs cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
+                      <input
+                        type="checkbox"
+                        checked={simExpiredQr}
+                        onChange={(e) => setSimExpiredQr(e.target.checked)}
+                        className="accent-[#facc15]"
+                      />
+                      Simulate scanning an expired / shared screenshot code
+                    </label>
+                    <label className="flex items-center gap-2.5 text-xs cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
+                      <input
+                        type="checkbox"
+                        checked={simDeviceMismatch}
+                        onChange={(e) => setSimDeviceMismatch(e.target.checked)}
+                        className="accent-[#facc15]"
+                      />
+                      Simulate device-fingerprint mismatch (hard reject)
+                    </label>
+                  </div>
 
                   <button
                     type="button"
                     onClick={runQrScan}
                     className="vr-btn-primary w-full h-12 rounded-xl text-sm cursor-pointer"
                   >
-                    Scan live token
-                  </button>
-                </div>
-              ) : step === 3 ? (
-                /* STEP 3: LOCATION + DEVICE CHECK */
-                <div className="space-y-5">
-                  <div className="py-4 flex flex-col items-center text-center space-y-4">
-                    <div
-                      className="h-16 w-16 rounded-full flex items-center justify-center border"
-                      style={{
-                        backgroundColor: 'var(--accent-soft)',
-                        borderColor: 'var(--accent)',
-                        color: 'var(--accent-text)',
-                      }}
-                    >
-                      <MapPin className="w-7 h-7" />
-                    </div>
-                    <div className="space-y-1.5 max-w-md">
-                      <h3
-                        className="font-display text-xl font-bold"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
-                        Confirming you’re in {primarySession.room}
-                      </h3>
-                      <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                        Primary proximity uses classroom BLE beacon{' '}
-                        <span className="font-mono-tabular">
-                          {primarySession.beaconUuid}
-                        </span>{' '}
-                        with GPS fallback within{' '}
-                        <span className="font-mono-tabular">
-                          {state.policySettings.beaconRadiusMeters}m
-                        </span>
-                        .
-                      </p>
-                    </div>
-                  </div>
-
-                  <label className="flex items-center gap-2.5 text-xs cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
-                    <input
-                      type="checkbox"
-                      checked={simDeviceMismatch}
-                      onChange={(e) => setSimDeviceMismatch(e.target.checked)}
-                      className="accent-[#facc15]"
-                    />
-                    Simulate device-fingerprint mismatch (hard reject)
-                  </label>
-
-                  <button
-                    type="button"
-                    onClick={runLocationCheck}
-                    className="vr-btn-primary w-full h-12 rounded-xl text-sm cursor-pointer"
-                  >
-                    Confirm room & bound device
+                    Scan live token & mark present
                   </button>
                 </div>
               ) : (
@@ -1449,7 +1536,7 @@ export const StudentPortal: React.FC = () => {
                         className="font-mono-tabular font-semibold mt-0.5"
                         style={{ color: 'var(--status-ok)' }}
                       >
-                        BLE verified ✓
+                        {bgLocMethod} ✓
                       </div>
                     </div>
                     <div>

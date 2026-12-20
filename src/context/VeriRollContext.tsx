@@ -18,6 +18,9 @@ import type {
   AdminHealthResponse,
   AuditChainStatus,
   MFAChallengeResponse,
+  StudentLocationFix,
+  StudentRegistrationOTPResponse,
+  StudentRegistrationStartPayload,
 } from '../lib/api';
 import { INITIAL_POLICY_SETTINGS } from '../data/seedData';
 import type {
@@ -81,7 +84,20 @@ interface VeriRollContextValue {
   loginStudent: (
     identifier: string,
     password: string,
-    simulateUnrecognizedDevice: boolean
+    simulateUnrecognizedDevice: boolean,
+    location: StudentLocationFix
+  ) => Promise<ActionResult>;
+  startStudentRegistration: (
+    payload: StudentRegistrationStartPayload
+  ) => Promise<{ ok: boolean; error?: string; otp?: StudentRegistrationOTPResponse }>;
+  resendStudentRegistrationOTP: (
+    challengeId: string,
+    otpChannel?: 'email' | 'phone'
+  ) => Promise<{ ok: boolean; error?: string; otp?: StudentRegistrationOTPResponse }>;
+  verifyStudentRegistration: (
+    challengeId: string,
+    code: string,
+    location: StudentLocationFix
   ) => Promise<ActionResult>;
   loginTeacherSSO: (email: string) => Promise<ActionResult>;
   startTeacherMFA: (
@@ -331,26 +347,86 @@ export const VeriRollProvider: React.FC<{ children: React.ReactNode }> = ({
     async (
       identifier: string,
       password: string,
-      simulateUnrecognizedDevice: boolean
+      simulateUnrecognizedDevice: boolean,
+      location: StudentLocationFix
     ): Promise<ActionResult> => {
       try {
         const res = await api.loginStudent(
           identifier,
           password,
           simulateUnrecognizedDevice ? `unrecognized-${Date.now()}` : '',
-          simulateUnrecognizedDevice
+          simulateUnrecognizedDevice,
+          location
         );
         await finalizeAuth(res.token, Boolean(res.redirectToRebind), 'student');
         pushToast(
           res.redirectToRebind ? 'New device detected' : `Welcome, ${res.user.name.split(' ')[0]}`,
           res.redirectToRebind
             ? 'Complete device re-binding to continue checking in.'
-            : 'Bound device verified.',
+            : 'Location active & bound device verified.',
           res.redirectToRebind ? 'warn' : 'ok'
         );
         return { ok: true, redirectToRebind: res.redirectToRebind };
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : 'Sign-in failed.' };
+      }
+    },
+    [finalizeAuth, pushToast]
+  );
+
+  const startStudentRegistration = useCallback(
+    async (payload: StudentRegistrationStartPayload) => {
+      try {
+        const otp = await api.startStudentRegistration(payload);
+        pushToast(
+          otp.channel === 'email' ? 'Check your email & spam folder' : 'Verification code sent',
+          `6-digit OTP issued for ${otp.maskedDestination}.`,
+          'ok'
+        );
+        return { ok: true, otp };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'Registration failed.' };
+      }
+    },
+    [pushToast]
+  );
+
+  const resendStudentRegistrationOTP = useCallback(
+    async (challengeId: string, otpChannel?: 'email' | 'phone') => {
+      try {
+        const otp = await api.resendStudentRegistrationOTP(challengeId, otpChannel);
+        pushToast(
+          otp.channel === 'email' ? 'New email OTP sent' : 'New SMS OTP sent',
+          otp.channel === 'email'
+            ? `Sent to ${otp.maskedDestination}. Check spam/junk too.`
+            : `Sent to ${otp.maskedDestination}.`,
+          'ok'
+        );
+        return { ok: true, otp };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'Could not resend code.' };
+      }
+    },
+    [pushToast]
+  );
+
+  const verifyStudentRegistration = useCallback(
+    async (
+      challengeId: string,
+      code: string,
+      location: StudentLocationFix
+    ): Promise<ActionResult> => {
+      try {
+        const res = await api.verifyStudentRegistration(challengeId, code, location);
+        await finalizeAuth(res.token, false, 'student');
+        pushToast(
+          `Welcome, ${res.user.name.split(' ')[0]}`,
+          'Account verified and created. Enroll your face to start checking in.',
+          'ok'
+        );
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'OTP verification failed.' };
       }
     },
     [finalizeAuth, pushToast]
@@ -703,6 +779,9 @@ export const VeriRollProvider: React.FC<{ children: React.ReactNode }> = ({
     refreshBootstrap,
     setupITAdmin,
     loginStudent,
+    startStudentRegistration,
+    resendStudentRegistrationOTP,
+    verifyStudentRegistration,
     loginTeacherSSO,
     startTeacherMFA,
     verifyTeacherMFA,

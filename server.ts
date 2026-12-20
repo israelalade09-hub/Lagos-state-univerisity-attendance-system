@@ -5,11 +5,14 @@ import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { applySecurityHeaders } from './server/security.ts';
 import { apiRouter } from './server/routes/api.ts';
+import { store } from './server/store.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const isProd = process.env.NODE_ENV === 'production';
 
 async function bootstrap(): Promise<void> {
+  await store.initMongo();
+
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');

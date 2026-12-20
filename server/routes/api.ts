@@ -19,9 +19,19 @@ import {
   verifyQRTokenSignature,
 } from '../security.ts';
 import type { AuthTokenClaims, TokenRole } from '../security.ts';
+import { mongoAdapter } from '../mongo.ts';
 import { store } from '../store.ts';
 import type { ServerSession, ServerUser } from '../store.ts';
-import { createOTPChallenge, verifyOTPChallenge } from '../totp.ts';
+import {
+  createOTPChallenge,
+  deletePendingRegistration,
+  dispatchRegistrationOTP,
+  getPendingRegistration,
+  invalidateOTPChallenge,
+  savePendingRegistration,
+  verifyOTPChallenge,
+} from '../totp.ts';
+import type { OTPChannel } from '../totp.ts';
 
 declare global {
   namespace Express {
@@ -92,6 +102,60 @@ function requireRole(...roles: TokenRole[]) {
 function safeStr(value: unknown, maxLen = 200): string {
   return typeof value === 'string' ? value.trim().slice(0, maxLen) : '';
 }
+
+function normalizePhone(raw: string): string {
+  const cleaned = raw.trim().replace(/[^\d+]/g, '');
+  if (cleaned.startsWith('00')) return `+${cleaned.slice(2)}`;
+  return cleaned;
+}
+
+function isValidPhone(normalized: string): boolean {
+  const digits = normalized.replace(/\D/g, '');
+  return /^\+?\d{7,15}$/.test(normalized) && digits.length >= 7 && digits.length <= 15;
+}
+
+function isValidEmail(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
+}
+
+function isValidMatric(matric: string): boolean {
+  return /^[A-Z0-9][A-Z0-9/\\\-_ ]{3,31}$/.test(matric);
+}
+
+function parseStudentLocation(raw: unknown): { lat: number; lng: number; accuracyMeters: number | null } | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const loc = raw as Record<string, unknown>;
+  const lat = typeof loc.lat === 'number' && Number.isFinite(loc.lat) ? loc.lat : null;
+  const lng = typeof loc.lng === 'number' && Number.isFinite(loc.lng) ? loc.lng : null;
+  const accuracyMeters =
+    typeof loc.accuracyMeters === 'number' && Number.isFinite(loc.accuracyMeters)
+      ? Math.max(0, Math.round(loc.accuracyMeters))
+      : null;
+  const capturedAt = typeof loc.capturedAt === 'number' ? loc.capturedAt : null;
+  if (
+    lat === null ||
+    lng === null ||
+    lat < -90 ||
+    lat > 90 ||
+    lng < -180 ||
+    lng > 180 ||
+    capturedAt === null ||
+    Math.abs(Date.now() - capturedAt) > 120_000
+  ) {
+    return null;
+  }
+  return { lat, lng, accuracyMeters };
+}
+
+const ALLOWED_LEVELS = new Set([
+  '100 Level',
+  '200 Level',
+  '300 Level',
+  '400 Level',
+  '500 Level',
+  '600 Level',
+  'Postgraduate',
+]);
 
 function timingSafeHexEqual(aHex: string, bHex: string): boolean {
   try {
@@ -251,20 +315,36 @@ apiRouter.post('/auth/student/login', authLimiter, (req, res) => {
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
   const deviceFingerprint = safeStr(req.body?.deviceFingerprint, 256);
   const simulateUnrecognized = Boolean(req.body?.simulateUnrecognizedDevice);
+  const loc = req.body?.location as Record<string, unknown> | undefined;
 
   if (!identifier || !password) {
     res.status(400).json({ error: 'University email/ID and password are required.' });
     return;
   }
 
+  // Enforce active location reading before allowing Student sign-in
+  const validLoc = parseStudentLocation(loc);
+  if (!validLoc) {
+    res.status(403).json({
+      error: 'Location access must be turned on before signing in as a student.',
+      locationRequired: true,
+    });
+    return;
+  }
+  const { accuracyMeters } = validLoc;
+
+  const phoneCandidate = normalizePhone(identifier);
   const student = store.data.users.find(
     (u) =>
       u.role === 'student' &&
-      (u.email.toLowerCase() === identifier || u.universityId.toLowerCase() === identifier)
+      (u.email.toLowerCase() === identifier ||
+        u.universityId.toLowerCase() === identifier ||
+        (u.matricNumber && u.matricNumber.toLowerCase() === identifier) ||
+        (phoneCandidate.length >= 7 && u.phone && normalizePhone(u.phone) === phoneCandidate))
   );
   if (!student || !verifyPassword(password, student.passwordHash)) {
     store.appendAudit('system', 'Auth Guard', 'auth', 'Failed student login', `Rejected sign-in for ${identifier}.`);
-    res.status(401).json({ error: 'Invalid student email/ID or password.' });
+    res.status(401).json({ error: 'Invalid student email, matriculation number, phone, or password.' });
     return;
   }
 
@@ -290,14 +370,15 @@ apiRouter.post('/auth/student/login', authLimiter, (req, res) => {
     deviceMatchStatus,
   });
 
+  const accSummary = accuracyMeters !== null ? `±${accuracyMeters}m` : 'GPS active';
   store.appendAudit(
     'student',
     student.name,
     'auth',
     deviceMatchStatus === 'unrecognized' ? 'Student sign-in on new device' : 'Student signed in',
     deviceMatchStatus === 'unrecognized'
-      ? `Unrecognized device detected for ${student.universityId}; routed to Device Re-Bind.`
-      : `Bound device verified for ${student.universityId}.`
+      ? `Location verified (${accSummary}) · unrecognized device routed to Device Re-Bind for ${student.universityId}.`
+      : `Location verified (${accSummary}) · bound device matched for ${student.universityId}.`
   );
 
   res.json({
@@ -308,37 +389,254 @@ apiRouter.post('/auth/student/login', authLimiter, (req, res) => {
   });
 });
 
-apiRouter.post('/auth/student/register', authLimiter, (req, res) => {
+// Legacy direct registration route disabled to enforce OTP verification
+apiRouter.post('/auth/student/register', authLimiter, (_req, res) => {
+  res.status(400).json({
+    error: 'Use the OTP verification registration flow (/api/auth/student/register/start and /verify).',
+    otpRequired: true,
+  });
+});
+
+// Step 1: Validate student registration fields, hash password, issue single-use OTP via Email or Phone
+apiRouter.post('/auth/student/register/start', authLimiter, otpLimiter, async (req, res) => {
   const name = safeStr(req.body?.name, 100);
-  const universityId = safeStr(req.body?.universityId, 32).toUpperCase();
+  const matricNumber = safeStr(req.body?.matricNumber, 32).toUpperCase().replace(/\s+/g, '');
+  const department = safeStr(req.body?.department, 80);
+  const levelRaw = safeStr(req.body?.level, 40);
   const email = safeStr(req.body?.email, 120).toLowerCase();
-  const department = safeStr(req.body?.department, 80) || 'General Studies';
+  const phone = normalizePhone(safeStr(req.body?.phone, 24));
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  const confirmPassword = typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : password;
+  const otpChannelRaw = safeStr(req.body?.otpChannel, 10).toLowerCase();
+  const otpChannel: OTPChannel = otpChannelRaw === 'phone' ? 'phone' : 'email';
 
-  if (!name || !universityId || !email || !email.includes('@')) {
-    res.status(400).json({ error: 'Name, university ID, and valid email are required.' });
+  if (!name || name.length < 2) {
+    res.status(400).json({ error: 'Please enter your full name.' });
     return;
   }
-  if (password.length < 8) {
-    res.status(400).json({ error: 'Password must be at least 8 characters.' });
+  if (!matricNumber || !isValidMatric(matricNumber)) {
+    res.status(400).json({ error: 'Enter a valid matriculation number (letters, numbers, / or -).' });
     return;
   }
-  const dup = store.data.users.some(
-    (u) => u.email.toLowerCase() === email || u.universityId.toUpperCase() === universityId
+  if (!department || department.length < 2) {
+    res.status(400).json({ error: 'Please select or enter your department.' });
+    return;
+  }
+  const level = ALLOWED_LEVELS.has(levelRaw) ? levelRaw : '';
+  if (!level) {
+    res.status(400).json({ error: 'Please select your current level (e.g., 100 Level – Postgraduate).' });
+    return;
+  }
+  if (!email || !isValidEmail(email)) {
+    res.status(400).json({ error: 'Please enter a valid email address.' });
+    return;
+  }
+  if (!phone || !isValidPhone(phone)) {
+    res.status(400).json({ error: 'Please enter a valid phone number (7–15 digits, include country code if possible).' });
+    return;
+  }
+  if (password.length < 8 || password.length > 128) {
+    res.status(400).json({ error: 'Password must be between 8 and 128 characters.' });
+    return;
+  }
+  if (password !== confirmPassword) {
+    res.status(400).json({ error: 'Passwords do not match.' });
+    return;
+  }
+
+  const emailDup = store.data.users.some((u) => u.email.toLowerCase() === email);
+  if (emailDup) {
+    res.status(409).json({ error: 'An account with that email address already exists.' });
+    return;
+  }
+  const matricDup = store.data.users.some(
+    (u) =>
+      u.universityId.toUpperCase() === matricNumber ||
+      (u.matricNumber && u.matricNumber.toUpperCase() === matricNumber)
   );
-  if (dup) {
-    res.status(409).json({ error: 'An account with that email or university ID already exists.' });
+  if (matricDup) {
+    res.status(409).json({ error: 'An account with that matriculation number already exists.' });
+    return;
+  }
+  const phoneDup = store.data.users.some(
+    (u) => u.phone && normalizePhone(u.phone) === phone
+  );
+  if (phoneDup) {
+    res.status(409).json({ error: 'An account with that phone number already exists.' });
     return;
   }
 
+  const pendingUserKey = `pending:${matricNumber}`;
+  const challenge = createOTPChallenge(pendingUserKey, 'student_register_otp', 300);
+
+  savePendingRegistration({
+    challengeId: challenge.challengeId,
+    name,
+    matricNumber,
+    department,
+    level,
+    email,
+    phone,
+    passwordHash: hashPassword(password),
+    channel: otpChannel,
+  });
+
+  const delivery = await dispatchRegistrationOTP({
+    channel: otpChannel,
+    email,
+    phone,
+    name,
+    code: challenge.previewCode,
+  });
+
+  store.appendAudit(
+    'system',
+    'Registration Guard',
+    'enrollment',
+    'Registration OTP issued',
+    `One-time ${otpChannel.toUpperCase()} OTP issued for ${matricNumber} (${department} · ${level}).`
+  );
+
+  res.status(200).json({
+    ok: true,
+    challengeId: challenge.challengeId,
+    expiresAt: challenge.expiresAt,
+    channel: delivery.channel,
+    maskedDestination: delivery.maskedDestination,
+    deliveryMode: delivery.deliveryMode,
+    providerNote: delivery.providerNote,
+    spamNotice: delivery.spamNotice,
+    ...(delivery.previewCode ? { previewCode: delivery.previewCode } : {}),
+  });
+});
+
+// Resend or switch OTP delivery channel (email <-> phone)
+apiRouter.post('/auth/student/register/resend', otpLimiter, async (req, res) => {
+  const challengeId = safeStr(req.body?.challengeId, 80);
+  const pending = getPendingRegistration(challengeId);
+  if (!pending) {
+    res.status(404).json({ error: 'Registration session expired. Please submit your details again.' });
+    return;
+  }
+  if (pending.resendCount >= 4) {
+    res.status(429).json({ error: 'Maximum OTP resend limit reached. Please restart registration.' });
+    return;
+  }
+  const waitMs = 20_000 - (Date.now() - pending.lastSentAt);
+  if (waitMs > 0) {
+    res.status(429).json({
+      error: `Please wait ${Math.ceil(waitMs / 1000)}s before requesting another code.`,
+      retryAfterSeconds: Math.ceil(waitMs / 1000),
+    });
+    return;
+  }
+
+  const nextChannelRaw = safeStr(req.body?.otpChannel, 10).toLowerCase();
+  const nextChannel: OTPChannel =
+    nextChannelRaw === 'phone' || nextChannelRaw === 'email' ? nextChannelRaw : pending.channel;
+
+  // Invalidate old code and issue a brand-new challenge bound to the same pending student
+  invalidateOTPChallenge(challengeId);
+  const nextChallenge = createOTPChallenge(`pending:${pending.matricNumber}`, 'student_register_otp', 300);
+
+  // Move pending record under the new challengeId
+  deletePendingRegistration(challengeId);
+  const updated = savePendingRegistration({
+    challengeId: nextChallenge.challengeId,
+    name: pending.name,
+    matricNumber: pending.matricNumber,
+    department: pending.department,
+    level: pending.level,
+    email: pending.email,
+    phone: pending.phone,
+    passwordHash: pending.passwordHash,
+    channel: nextChannel,
+  });
+  updated.resendCount = pending.resendCount + 1;
+  updated.lastSentAt = Date.now();
+
+  const delivery = await dispatchRegistrationOTP({
+    channel: nextChannel,
+    email: pending.email,
+    phone: pending.phone,
+    name: pending.name,
+    code: nextChallenge.previewCode,
+  });
+
+  res.status(200).json({
+    ok: true,
+    challengeId: nextChallenge.challengeId,
+    expiresAt: nextChallenge.expiresAt,
+    channel: delivery.channel,
+    maskedDestination: delivery.maskedDestination,
+    deliveryMode: delivery.deliveryMode,
+    providerNote: delivery.providerNote,
+    spamNotice: delivery.spamNotice,
+    ...(delivery.previewCode ? { previewCode: delivery.previewCode } : {}),
+  });
+});
+
+// Step 2: Verify OTP & active student location, persist new student (MongoDB + fallback), issue Bearer token
+apiRouter.post('/auth/student/register/verify', otpLimiter, (req, res) => {
+  const challengeId = safeStr(req.body?.challengeId, 80);
+  const code = safeStr(req.body?.code, 12).replace(/\D/g, '');
+  const pending = getPendingRegistration(challengeId);
+
+  if (!pending) {
+    res.status(404).json({ error: 'Registration session expired. Please restart registration.' });
+    return;
+  }
+
+  // Require location BEFORE consuming the OTP so a student whose GPS timed out doesn't burn their code
+  const validLoc = parseStudentLocation(req.body?.location);
+  if (!validLoc) {
+    res.status(403).json({
+      error: 'Turn on location access to complete student registration and sign in.',
+      locationRequired: true,
+    });
+    return;
+  }
+
+  const check = verifyOTPChallenge(
+    challengeId,
+    'student_register_otp',
+    code,
+    `pending:${pending.matricNumber}`
+  );
+  if (!check.ok) {
+    res.status(401).json({ error: check.error || 'Invalid one-time code.' });
+    return;
+  }
+
+  // Re-check uniqueness atomically before inserting
+  const conflict = store.data.users.some(
+    (u) =>
+      u.email.toLowerCase() === pending.email ||
+      u.universityId.toUpperCase() === pending.matricNumber ||
+      (u.matricNumber && u.matricNumber.toUpperCase() === pending.matricNumber) ||
+      (u.phone && normalizePhone(u.phone) === pending.phone)
+  );
+  deletePendingRegistration(challengeId);
+  if (conflict) {
+    res.status(409).json({ error: 'An account with this email, matriculation number, or phone already exists.' });
+    return;
+  }
+
+  const nowIso = new Date().toISOString();
   const newUser: ServerUser = {
     id: `u-stu-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
-    name,
-    universityId,
-    email,
+    name: pending.name,
+    universityId: pending.matricNumber,
+    matricNumber: pending.matricNumber,
+    email: pending.email,
+    phone: pending.phone,
     role: 'student',
-    department,
-    passwordHash: hashPassword(password),
+    department: pending.department,
+    level: pending.level,
+    emailVerifiedAt: pending.channel === 'email' ? nowIso : null,
+    phoneVerifiedAt: pending.channel === 'phone' ? nowIso : null,
+    verifiedVia: pending.channel,
+    passwordHash: pending.passwordHash,
     enrolledAt: null,
     consentRecordId: null,
     embeddingStatus: 'pending',
@@ -349,14 +647,25 @@ apiRouter.post('/auth/student/register', authLimiter, (req, res) => {
     previousDeviceId: null,
     accessibilityFallback: false,
   };
+
   store.data.users.push(newUser);
-  // Enroll into the currently live CS 301 demo session for immediate exploration
+
+  // Auto-enroll into the active live demo class so the student can immediately test check-in after face enrollment
   const live = store.data.sessions.find((s) => s.status === 'live');
   if (live && !live.enrolledStudentIds.includes(newUser.id)) {
     live.enrolledStudentIds.push(newUser.id);
   }
   store.scheduleSave();
-  store.appendAudit('student', name, 'enrollment', 'Student account registered', `${universityId} (${email}) registered as pending biometric enrollment.`);
+
+  const accSummary = validLoc.accuracyMeters !== null ? `±${validLoc.accuracyMeters}m` : 'GPS active';
+  store.appendAudit(
+    'student',
+    newUser.name,
+    'enrollment',
+    'Student registered (OTP verified)',
+    `${newUser.matricNumber} · ${newUser.department} · ${newUser.level} · verified via ${pending.channel.toUpperCase()} · location (${accSummary}).`
+  );
+  store.emit('roster_updated');
 
   const { token, claims } = signAuthToken({
     sub: newUser.id,
@@ -365,7 +674,7 @@ apiRouter.post('/auth/student/register', authLimiter, (req, res) => {
     email: newUser.email,
     universityId: newUser.universityId,
     authMethod: 'student_device',
-    mfaVerified: false,
+    mfaVerified: true,
     deviceMatchStatus: 'verified',
   });
 
@@ -1118,6 +1427,10 @@ apiRouter.post('/checkin/qr', checkinLimiter, requireAuth, requireRole('student'
     res.status(400).json({ error: 'Step order violation: complete face verification first.' });
     return;
   }
+  if (!flow.locationDone && !flow.degradedMode) {
+    res.status(400).json({ error: 'Background room proximity check must complete before scanning the QR code.' });
+    return;
+  }
 
   const ses = store.data.sessions.find((s) => s.id === flow.sessionId);
   if (!ses || ses.status !== 'live') {
@@ -1210,11 +1523,8 @@ apiRouter.post('/checkin/location', checkinLimiter, requireAuth, requireRole('st
     res.status(400).json({ error: 'Check-in window expired. Please start again.' });
     return;
   }
-  if (!flow.faceDone || !flow.qrDone) {
-    res.status(400).json({ error: 'Step order violation: complete face and QR steps first.' });
-    return;
-  }
 
+  // Location & BLE proximity may run concurrently in the background during face verification!
   const ses = store.data.sessions.find((s) => s.id === flow.sessionId);
   if (!ses) {
     res.status(404).json({ error: 'Session not found.' });
@@ -1678,7 +1988,7 @@ apiRouter.get('/reports/course/:courseCode/export', requireAuth, requireRole('te
     return;
   }
 
-  const header = ['Course', 'SessionDate', 'SessionStatus', 'StudentName', 'UniversityID', 'Status', 'FaceScore', 'Degraded', 'OverrideReason'];
+  const header = ['Course', 'SessionDate', 'SessionStatus', 'StudentName', 'UniversityID', 'MatricNumber', 'Department', 'Level', 'Status', 'FaceScore', 'Degraded', 'OverrideReason'];
   const lines = [header.map(sanitizeCsvCell).join(',')];
 
   for (const s of sessions) {
@@ -1692,6 +2002,9 @@ apiRouter.get('/reports/course/:courseCode/export', requireAuth, requireRole('te
         s.status,
         stu.name,
         stu.universityId,
+        stu.matricNumber ?? stu.universityId,
+        stu.department,
+        stu.level ?? '',
         rec?.status ?? (s.status === 'cancelled_midway' ? 'excused_midway' : 'not_checked_in'),
         rec?.faceMatchScore !== null && rec?.faceMatchScore !== undefined ? rec.faceMatchScore.toFixed(2) : '',
         rec?.degradedMode ? 'yes' : 'no',
@@ -1929,16 +2242,25 @@ apiRouter.patch('/admin/settings', adminWriteLimiter, requireAuth, requireRole('
   res.json(p);
 });
 
-apiRouter.get('/admin/health', requireAuth, requireRole('it'), (_req, res) => {
+apiRouter.get('/admin/health', requireAuth, requireRole('it'), async (_req, res) => {
   const degraded = store.data.policySettings.gracefulDegradationQrLocationOnly;
   const errorRate =
     store.totalApiRequests > 0
       ? Number(((store.totalApiErrors / store.totalApiRequests) * 100).toFixed(2))
       : 0;
   const chain = store.verifyAuditChain();
+  const mongo = await mongoAdapter.getHealth();
 
   res.json({
     services: [
+      {
+        id: 'mongo',
+        name: 'MongoDB Persistence Cluster',
+        status: mongo.status === 'connected' ? 'nominal' : 'degraded',
+        latencyMs: mongo.latencyMs ?? 0,
+        errorRatePct: mongo.status === 'connected' ? 0.0 : 0.0,
+        detail: mongo.detail,
+      },
       {
         id: 'qr',
         name: 'QR HMAC Token Engine',
@@ -1963,7 +2285,7 @@ apiRouter.get('/admin/health', requireAuth, requireRole('it'), (_req, res) => {
         status: 'nominal',
         latencyMs: 28,
         errorRatePct: 0.0,
-        detail: `BLE UUID primary · GPS fallback (${store.data.policySettings.beaconRadiusMeters}m radius)`,
+        detail: `BLE UUID primary · GPS fallback (${store.data.policySettings.beaconRadiusMeters}m radius) · runs in background`,
       },
       {
         id: 'queue',
@@ -1992,14 +2314,18 @@ apiRouter.get('/admin/health', requireAuth, requireRole('it'), (_req, res) => {
       itUsingEnvOverride: store.isITUsingEnvOverride(),
       auditChainValid: chain.valid,
       auditVerifiedCount: chain.verifiedCount,
+      mongo,
     },
     safeguards: [
+      { id: 'mongodb', label: mongo.status === 'connected' ? 'MongoDB persistent auth & log storage' : 'MongoDB secret pending (fallback store active)', active: mongo.status === 'connected' },
+      { id: 'student_loc', label: 'Pre-login location gate enforced for students', active: true },
+      { id: 'student_reg_otp', label: 'New student registration gated by Email/SMS OTP', active: true },
       { id: 'scrypt', label: 'Password hashing (scrypt + timingSafeEqual)', active: true },
       { id: 'jwt', label: 'Separate auth Bearer & QR HMAC secrets', active: true },
       { id: 'aes', label: 'AES-256-GCM biometric vector encryption at rest', active: true },
       { id: 'noraw', label: 'Raw photo / base64 image rejection', active: true },
       { id: 'qr_atomic', label: 'Atomic single-redemption QR replay lock', active: true },
-      { id: 'step_order', label: 'Server-enforced 90s check-in step sequence', active: true },
+      { id: 'step_order', label: 'Parallel Face+Location → QR → Bound Device pipeline', active: true },
       { id: 'device_hmac', label: 'HMAC-SHA256 hashed device fingerprints', active: store.data.policySettings.deviceBindingEnforced },
       { id: 'csv_safe', label: 'CSV formula-injection neutralization', active: true },
       { id: 'audit_chain', label: 'SHA-256 hash-chained audit trail', active: chain.valid },

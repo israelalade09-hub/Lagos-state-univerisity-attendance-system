@@ -109,7 +109,7 @@ export const ITPortal: React.FC = () => {
       .filter((u) => u.role === 'student')
       .filter((u) =>
         enrollSearch.trim()
-          ? `${u.name} ${u.universityId} ${u.email} ${u.department}`
+          ? `${u.name} ${u.universityId} ${u.matricNumber ?? ''} ${u.email} ${u.phone ?? ''} ${u.department} ${u.level ?? ''}`
               .toLowerCase()
               .includes(enrollSearch.toLowerCase())
           : true
@@ -674,7 +674,7 @@ export const ITPortal: React.FC = () => {
                   type="text"
                   value={enrollSearch}
                   onChange={(e) => setEnrollSearch(e.target.value)}
-                  placeholder="Search by name, ID, email, or department..."
+                  placeholder="Search by name, matric #, email, phone, dept, or level..."
                   className="w-full h-10 pl-9 pr-3 rounded-xl text-sm border"
                   style={{
                     backgroundColor: 'var(--bg-surface)',
@@ -694,8 +694,15 @@ export const ITPortal: React.FC = () => {
                           {stu.name}
                         </h3>
                         <p className="font-mono-tabular text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
-                          {stu.universityId} · {stu.department}
+                          {stu.matricNumber ?? stu.universityId} · {stu.department}
+                          {stu.level ? ` · ${stu.level}` : ''}
                         </p>
+                        {stu.phone && (
+                          <p className="font-mono-tabular text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+                            {stu.phone}
+                            {stu.verifiedVia ? ` · verified (${stu.verifiedVia})` : ''}
+                          </p>
+                        )}
                       </div>
                       <span
                         className="text-xs font-mono-tabular font-semibold shrink-0"
@@ -788,8 +795,15 @@ export const ITPortal: React.FC = () => {
                             {stu.name}
                           </div>
                           <div className="font-mono-tabular text-xs" style={{ color: 'var(--text-muted)' }}>
-                            {stu.universityId} · {stu.department}
+                            {stu.matricNumber ?? stu.universityId} · {stu.department}
+                            {stu.level ? ` · ${stu.level}` : ''}
                           </div>
+                          {(stu.phone || stu.verifiedVia) && (
+                            <div className="font-mono-tabular text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                              {stu.phone ?? stu.email}
+                              {stu.verifiedVia ? ` · OTP verified (${stu.verifiedVia})` : ''}
+                            </div>
+                          )}
                         </td>
                         <td
                           className="px-5 py-3.5 text-xs font-mono-tabular font-semibold"

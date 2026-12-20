@@ -106,6 +106,37 @@ export interface BootstrapResponse {
   chainStatus: AuditChainStatus | null;
 }
 
+export interface StudentLocationFix {
+  lat: number;
+  lng: number;
+  accuracyMeters: number | null;
+  capturedAt: number;
+}
+
+export interface StudentRegistrationStartPayload {
+  name: string;
+  matricNumber: string;
+  department: string;
+  level: string;
+  email: string;
+  phone: string;
+  password: string;
+  confirmPassword: string;
+  otpChannel: 'email' | 'phone';
+}
+
+export interface StudentRegistrationOTPResponse {
+  ok: true;
+  challengeId: string;
+  expiresAt: number;
+  channel: 'email' | 'phone';
+  maskedDestination: string;
+  deliveryMode: 'live' | 'preview';
+  providerNote: string;
+  spamNotice: string;
+  previewCode?: string;
+}
+
 export interface AdminHealthResponse {
   services: ServiceHealthItem[];
   metrics: {
@@ -116,6 +147,14 @@ export interface AdminHealthResponse {
     itUsingEnvOverride: boolean;
     auditChainValid: boolean;
     auditVerifiedCount: number;
+    mongo?: {
+      status: 'connected' | 'fallback' | 'connecting';
+      configured: boolean;
+      dbName: string;
+      latencyMs: number | null;
+      detail: string;
+      collections: Record<string, number> | null;
+    };
   };
   safeguards: Array<{ id: string; label: string; active: boolean }>;
 }
@@ -152,11 +191,40 @@ export const api = {
     identifier: string,
     password: string,
     deviceFingerprint: string,
-    simulateUnrecognizedDevice: boolean
+    simulateUnrecognizedDevice: boolean,
+    location: StudentLocationFix
   ) =>
     request<AuthSuccessResponse>('/auth/student/login', {
       method: 'POST',
-      body: JSON.stringify({ identifier, password, deviceFingerprint, simulateUnrecognizedDevice }),
+      body: JSON.stringify({
+        identifier,
+        password,
+        deviceFingerprint,
+        simulateUnrecognizedDevice,
+        location,
+      }),
+    }),
+
+  startStudentRegistration: (payload: StudentRegistrationStartPayload) =>
+    request<StudentRegistrationOTPResponse>('/auth/student/register/start', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  resendStudentRegistrationOTP: (challengeId: string, otpChannel?: 'email' | 'phone') =>
+    request<StudentRegistrationOTPResponse>('/auth/student/register/resend', {
+      method: 'POST',
+      body: JSON.stringify({ challengeId, otpChannel }),
+    }),
+
+  verifyStudentRegistration: (
+    challengeId: string,
+    code: string,
+    location: StudentLocationFix
+  ) =>
+    request<AuthSuccessResponse>('/auth/student/register/verify', {
+      method: 'POST',
+      body: JSON.stringify({ challengeId, code, location }),
     }),
 
   loginTeacherSSO: (email: string) =>
