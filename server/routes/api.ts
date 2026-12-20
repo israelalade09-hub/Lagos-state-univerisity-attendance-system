@@ -2834,6 +2834,22 @@ apiRouter.patch('/admin/settings', adminWriteLimiter, requireAuth, requireRole('
   res.json(p);
 });
 
+// IT on-demand MongoDB reconnect (re-reads MONGODB_URI, connects, and hydrates if reachable)
+apiRouter.post('/admin/mongo/reconnect', adminWriteLimiter, requireAuth, requireRole('it'), async (req, res) => {
+  await store.initMongo();
+  const mongo = await mongoAdapter.getHealth();
+  if (mongo.status === 'connected') {
+    store.appendAudit('it', req.auth!.name, 'system', 'MongoDB reconnected', `Connected to ${mongo.dbName} (${mongo.latencyMs ?? 0}ms).`);
+    store.scheduleSave();
+    store.emit('roster_updated');
+    store.emit('health_updated');
+  }
+  res.json({
+    ok: mongo.status === 'connected',
+    mongo,
+  });
+});
+
 apiRouter.get('/admin/health', requireAuth, requireRole('it'), async (_req, res) => {
   const degraded = store.data.policySettings.gracefulDegradationQrLocationOnly;
   const errorRate =
@@ -2909,7 +2925,16 @@ apiRouter.get('/admin/health', requireAuth, requireRole('it'), async (_req, res)
       mongo,
     },
     safeguards: [
-      { id: 'mongodb', label: mongo.status === 'connected' ? 'MongoDB persistent auth & log storage' : 'MongoDB secret pending (fallback store active)', active: mongo.status === 'connected' },
+      {
+        id: 'mongodb',
+        label:
+          mongo.status === 'connected'
+            ? 'MongoDB persistent auth & log storage'
+            : mongo.configured
+            ? 'MongoDB connection failed (fallback store active)'
+            : 'MongoDB secret pending (fallback store active)',
+        active: mongo.status === 'connected',
+      },
       { id: 'student_loc', label: 'Pre-login location gate enforced for students', active: true },
       { id: 'student_reg_otp', label: 'New student registration gated by Email/SMS OTP', active: true },
       { id: 'scrypt', label: 'Password hashing (scrypt + timingSafeEqual)', active: true },

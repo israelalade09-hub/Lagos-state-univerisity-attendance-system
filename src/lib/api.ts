@@ -580,4 +580,16 @@ export const api = {
     }),
 
   getAdminHealth: () => request<AdminHealthResponse>('/admin/health'),
+
+  reconnectMongo: () =>
+    request<{
+      ok: boolean;
+      mongo: {
+        status: 'connected' | 'fallback' | 'connecting';
+        configured: boolean;
+        dbName: string;
+        latencyMs: number | null;
+        detail: string;
+      };
+    }>('/admin/mongo/reconnect', { method: 'POST' }),
 };

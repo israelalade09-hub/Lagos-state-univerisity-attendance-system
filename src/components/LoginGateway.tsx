@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
-  ArrowRight,
   CheckCircle2,
   GraduationCap,
   KeyRound,
@@ -10,6 +9,8 @@ import {
   Mail,
   MapPin,
   MessageSquare,
+  PanelLeftClose,
+  PanelLeftOpen,
   RefreshCw,
   ShieldCheck,
   Smartphone,
@@ -72,7 +73,8 @@ export const LoginGateway: React.FC = () => {
     resetITLockout,
   } = useVeriRoll();
 
-  const [selectedPortal, setSelectedPortal] = useState<UserRole | null>(null);
+  const [selectedPortal, setSelectedPortal] = useState<UserRole>('student');
+  const [staffBarOpen, setStaffBarOpen] = useState(false);
   const [infoModal, setInfoModal] = useState<'security' | 'help' | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -221,6 +223,7 @@ export const LoginGateway: React.FC = () => {
       setItRegError('');
       setItRegSuccess('');
     }
+    setStaffBarOpen(false);
   };
 
   const handleStudentSubmit = async (e: React.FormEvent) => {
@@ -493,10 +496,17 @@ export const LoginGateway: React.FC = () => {
     <div className="min-h-dvh flex flex-col overflow-x-clip">
       <TopBar
         onMenuClick={() => setMobileMenuOpen(true)}
-        menuLabel="Open portal navigation"
+        menuLabel="Open staff and portal menu"
         showMenuBelow="md"
         centerLinks={[
-          { label: 'Portals', onClick: () => setSelectedPortal(null), active: !infoModal },
+          {
+            label: 'Student Login',
+            onClick: () => {
+              openPortal('student');
+              setInfoModal(null);
+            },
+            active: !infoModal && selectedPortal === 'student',
+          },
           {
             label: 'Security Architecture',
             onClick: () => setInfoModal('security'),
@@ -518,27 +528,28 @@ export const LoginGateway: React.FC = () => {
       >
         {[
           {
-            label: 'All Login Portals',
+            label: 'Student Login',
             action: () => {
-              setSelectedPortal(null);
+              openPortal('student');
               setInfoModal(null);
             },
-            active: !selectedPortal && !infoModal,
-          },
-          {
-            label: 'Student Login',
-            action: () => openPortal('student'),
-            active: selectedPortal === 'student',
+            active: selectedPortal === 'student' && !infoModal,
           },
           {
             label: 'Teacher Login',
-            action: () => openPortal('teacher'),
-            active: selectedPortal === 'teacher',
+            action: () => {
+              openPortal('teacher');
+              setInfoModal(null);
+            },
+            active: selectedPortal === 'teacher' && !infoModal,
           },
           {
             label: 'IT Login',
-            action: () => openPortal('it'),
-            active: selectedPortal === 'it',
+            action: () => {
+              openPortal('it');
+              setInfoModal(null);
+            },
+            active: selectedPortal === 'it' && !infoModal,
           },
           {
             label: 'Security Architecture',
@@ -569,175 +580,182 @@ export const LoginGateway: React.FC = () => {
         ))}
       </ResponsiveDrawer>
 
-      <main className="relative flex-1 flex flex-col justify-center px-4 sm:px-6 lg:px-10 py-8 sm:py-12 lg:py-16 pb-safe overflow-x-clip">
-        {/* Subtle brushed architectural grid background */}
-        <div
-          className="pointer-events-none absolute inset-0 opacity-[0.28]"
+      <div className="relative flex-1 flex overflow-x-clip">
+        {/* Collapsible Left-Hand Staff Bar (hides Teacher & IT Login until opened) */}
+        <aside
+          aria-label="Staff login bar"
+          className={`hidden md:flex shrink-0 flex-col border-r transition-[width] duration-200 ease-out z-20 ${
+            staffBarOpen ? 'w-64' : 'w-12'
+          }`}
           style={{
-            backgroundImage:
-              'linear-gradient(to right, var(--border-subtle) 1px, transparent 1px), linear-gradient(to bottom, var(--border-subtle) 1px, transparent 1px)',
-            backgroundSize: '64px 64px',
-            maskImage:
-              'radial-gradient(ellipse 80% 70% at 50% 40%, black 20%, transparent 100%)',
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-subtle)',
           }}
-        />
-
-        <div className="relative w-full max-w-[1160px] mx-auto">
-          {!selectedPortal ? (
-            <div className="space-y-12">
-              {/* Hero Title Row */}
-              <div className="max-w-2xl space-y-4">
-                <p
-                  className="text-xs font-medium tracking-wide"
-                  style={{ color: 'var(--accent-text)' }}
-                >
-                  Three-factor campus attendance · Separate role portals
-                </p>
-                <h1
-                  className="font-display font-bold tracking-tight leading-[1.08]"
+        >
+          {!staffBarOpen ? (
+            <button
+              type="button"
+              onClick={() => setStaffBarOpen(true)}
+              aria-label="Open staff login bar"
+              aria-expanded={false}
+              title="Teacher & IT Login"
+              className="flex-1 flex flex-col items-center justify-start gap-4 py-6 cursor-pointer transition-colors hover:bg-[var(--bg-surface-alt)]"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              <PanelLeftOpen className="w-4 h-4 shrink-0" />
+              <span
+                className="text-[11px] font-semibold uppercase tracking-[0.18em] select-none"
+                style={{
+                  writingMode: 'vertical-rl',
+                  transform: 'rotate(180deg)',
+                  color: 'var(--text-muted)',
+                }}
+              >
+                Staff &amp; IT
+              </span>
+            </button>
+          ) : (
+            <div className="flex flex-col h-full p-4 gap-5">
+              <div
+                className="flex items-center justify-between pb-3 border-b"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                <div className="min-w-0">
+                  <p
+                    className="text-xs font-semibold tracking-wide uppercase"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    Portal Switch
+                  </p>
+                  <p
+                    className="text-xs mt-0.5"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    Faculty &amp; IT access
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setStaffBarOpen(false)}
+                  aria-label="Hide staff login bar"
+                  aria-expanded={true}
+                  className="h-8 w-8 rounded-lg inline-flex items-center justify-center cursor-pointer border transition-colors"
                   style={{
-                    fontSize: 'clamp(2.1rem, 4.2vw, 3.4rem)',
-                    color: 'var(--text-primary)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-secondary)',
+                    backgroundColor: 'var(--bg-surface-alt)',
                   }}
                 >
-                  Choose your portal to sign in.
-                </h1>
-                <p
-                  className="text-base leading-relaxed max-w-xl"
-                  style={{ color: 'var(--text-secondary)' }}
-                >
-                  Every attendance mark binds a live person, physical room
-                  presence, and a single registered device. Student, Teacher,
-                  and IT accounts authenticate through isolated sign-in flows.
-                </p>
+                  <PanelLeftClose className="w-4 h-4" />
+                </button>
               </div>
 
-              {/* Three Separate Login Portal Cards — symmetric 2-col tablet + 3-col desktop */}
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5 items-stretch">
+              <nav className="flex flex-col gap-2" aria-label="Role login portals">
                 {portals.map((portal) => {
                   const Icon = portal.icon;
+                  const active = selectedPortal === portal.role;
                   return (
-                    <article
+                    <button
                       key={portal.role}
-                      className={`vr-surface vr-metallic-accent rounded-2xl p-5 sm:p-7 flex flex-col justify-between gap-6 sm:gap-8 transition-colors duration-200 hover:border-[var(--border-strong)] ${
-                        portal.role === 'it' ? 'md:col-span-2 lg:col-span-1' : ''
-                      }`}
+                      type="button"
+                      onClick={() => openPortal(portal.role)}
+                      className="w-full text-left p-3 rounded-xl border cursor-pointer transition-colors flex items-start gap-3"
+                      style={{
+                        backgroundColor: active
+                          ? 'var(--accent-soft)'
+                          : 'var(--bg-surface-alt)',
+                        borderColor: active
+                          ? 'var(--accent)'
+                          : 'var(--border-subtle)',
+                      }}
                     >
-                      <div className="space-y-5">
-                        <div className="flex items-center justify-between">
-                          <div
-                            className="h-11 w-11 rounded-xl flex items-center justify-center border"
-                            style={{
-                              backgroundColor: 'var(--bg-surface-alt)',
-                              borderColor: 'var(--border-subtle)',
-                              color: 'var(--accent-text)',
-                            }}
-                          >
-                            <Icon className="w-5 h-5" />
-                          </div>
-                          <span
-                            className="font-mono-tabular text-xs"
-                            style={{ color: 'var(--text-muted)' }}
-                          >
-                            {portal.role === 'student'
-                              ? '01'
-                              : portal.role === 'teacher'
-                              ? '02'
-                              : '03'}
-                          </span>
-                        </div>
-
-                        <div className="space-y-2">
-                          <h2
-                            className="font-display text-xl font-semibold tracking-tight"
-                            style={{ color: 'var(--text-primary)' }}
-                          >
-                            {portal.title}
-                          </h2>
-                          <p
-                            className="text-sm leading-relaxed"
-                            style={{ color: 'var(--text-secondary)' }}
-                          >
-                            {portal.subtitle}
-                          </p>
-                        </div>
+                      <div
+                        className="h-8 w-8 rounded-lg shrink-0 flex items-center justify-center mt-0.5"
+                        style={{
+                          backgroundColor: active
+                            ? 'var(--accent)'
+                            : 'var(--bg-surface)',
+                          color: active
+                            ? 'var(--accent-ink)'
+                            : 'var(--text-secondary)',
+                        }}
+                      >
+                        <Icon className="w-4 h-4" />
                       </div>
-
-                      <div className="space-y-4">
+                      <div className="min-w-0">
                         <div
-                          className="pt-4 border-t text-xs flex items-center gap-2"
+                          className="text-xs font-semibold leading-tight"
                           style={{
-                            borderColor: 'var(--border-subtle)',
-                            color: 'var(--text-muted)',
+                            color: active
+                              ? 'var(--accent-text)'
+                              : 'var(--text-primary)',
                           }}
                         >
-                          <Lock className="w-3.5 h-3.5 shrink-0" />
-                          <span>{portal.authBadge}</span>
+                          {portal.title}
                         </div>
-
-                        <button
-                          type="button"
-                          onClick={() => openPortal(portal.role)}
-                          className="w-full h-11 px-4 rounded-xl inline-flex items-center justify-between text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
-                          style={
-                            portal.role === 'student'
-                              ? {
-                                  backgroundColor: 'var(--accent)',
-                                  color: 'var(--accent-ink)',
-                                }
-                              : {
-                                  backgroundColor: 'var(--bg-surface-alt)',
-                                  color: 'var(--text-primary)',
-                                  border: '1px solid var(--border-strong)',
-                                }
-                          }
+                        <div
+                          className="text-[11px] leading-snug mt-0.5"
+                          style={{ color: 'var(--text-muted)' }}
                         >
-                          <span>{portal.actionLabel}</span>
-                          <ArrowRight className="w-4 h-4 shrink-0" />
-                        </button>
+                          {portal.authBadge}
+                        </div>
                       </div>
-                    </article>
+                    </button>
                   );
                 })}
-              </div>
+              </nav>
 
-              {/* Quiet institutional baseline strip */}
               <div
-                className="pt-6 border-t flex flex-wrap items-center justify-between gap-4 text-xs"
+                className="mt-auto pt-3 border-t text-[11px] leading-relaxed"
                 style={{
                   borderColor: 'var(--border-subtle)',
                   color: 'var(--text-muted)',
                 }}
               >
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <span>Vector-only biometrics (no raw photos)</span>
-                  <span aria-hidden="true">·</span>
-                  <span>Short-lived rotating QR ({state.policySettings.qrRotationSeconds}s)</span>
-                  <span aria-hidden="true">·</span>
-                  <span>BLE beacon primary proximity</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span>Active term</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono-tabular">Fall 2026</span>
-                </div>
+                Teacher and IT logins remain isolated from student biometric and
+                device-binding checks.
               </div>
             </div>
-          ) : (
-            /* Tailored Single-Portal Sign-In Surface */
-            <div className="max-w-[940px] mx-auto grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
+          )}
+        </aside>
+
+        <main className="relative flex-1 flex flex-col justify-center px-4 sm:px-6 lg:px-10 py-8 sm:py-10 lg:py-14 pb-safe overflow-x-clip">
+          {/* Subtle brushed architectural grid background */}
+          <div
+            className="pointer-events-none absolute inset-0 opacity-[0.28]"
+            style={{
+              backgroundImage:
+                'linear-gradient(to right, var(--border-subtle) 1px, transparent 1px), linear-gradient(to bottom, var(--border-subtle) 1px, transparent 1px)',
+              backgroundSize: '64px 64px',
+              maskImage:
+                'radial-gradient(ellipse 80% 70% at 50% 40%, black 20%, transparent 100%)',
+            }}
+          />
+
+          <div className="relative w-full max-w-[980px] mx-auto">
+            {/* Tailored Single-Portal Sign-In Surface (Student Login is primary) */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8 items-stretch">
               {/* Left contextual panel */}
-              <div className="lg:col-span-5 vr-surface rounded-2xl p-7 flex flex-col justify-between gap-8">
+              <div className="lg:col-span-5 vr-surface rounded-2xl p-6 sm:p-7 flex flex-col justify-between gap-8">
                 <div className="space-y-6">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedPortal(null)}
-                    className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer whitespace-nowrap transition-colors"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    <ArrowLeft className="w-3.5 h-3.5" />
-                    All three portals
-                  </button>
+                  {selectedPortal !== 'student' ? (
+                    <button
+                      type="button"
+                      onClick={() => openPortal('student')}
+                      className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer whitespace-nowrap transition-colors"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      Back to Student Login
+                    </button>
+                  ) : (
+                    <p
+                      className="text-xs font-medium tracking-wide"
+                      style={{ color: 'var(--accent-text)' }}
+                    >
+                      Fall 2026 · Anti-Proxy Campus Attendance
+                    </p>
+                  )}
 
                   <div className="space-y-3">
                     <div
@@ -758,11 +776,11 @@ export const LoginGateway: React.FC = () => {
                       )}
                     </div>
                     <h1
-                      className="font-display text-2xl font-bold tracking-tight"
+                      className="font-display text-2xl sm:text-3xl font-bold tracking-tight"
                       style={{ color: 'var(--text-primary)' }}
                     >
                       {selectedPortal === 'student'
-                        ? 'Student Portal Sign-In'
+                        ? 'Student Login'
                         : selectedPortal === 'teacher'
                         ? 'Teacher Portal Sign-In'
                         : 'IT Operations Sign-In'}
@@ -772,7 +790,7 @@ export const LoginGateway: React.FC = () => {
                       style={{ color: 'var(--text-secondary)' }}
                     >
                       {selectedPortal === 'student'
-                        ? 'Your account stays bound to one phone at a time. Signing in from a new device initiates face + email OTP re-binding.'
+                        ? 'Sign in or register to check into live classes with background location verification, face liveness, rotating QR scan, and your bound device.'
                         : selectedPortal === 'teacher'
                         ? 'Faculty sign in separately from students. Teachers never complete face, QR, or device-binding checks.'
                         : 'Restricted administrative console. Mandatory 6-digit MFA and automatic lockout protect against credential abuse.'}
@@ -780,39 +798,23 @@ export const LoginGateway: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Switch between portals directly */}
+                {/* Quiet security baseline strip inside the contextual card */}
                 <div
-                  className="pt-5 border-t space-y-2.5"
-                  style={{ borderColor: 'var(--border-subtle)' }}
+                  className="pt-5 border-t space-y-2 text-xs"
+                  style={{
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-muted)',
+                  }}
                 >
-                  <p
-                    className="text-xs font-medium"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
-                    Wrong portal?
-                  </p>
-                  <div className="flex flex-wrap gap-2">
-                    {(['student', 'teacher', 'it'] as UserRole[])
-                      .filter((r) => r !== selectedPortal)
-                      .map((r) => (
-                        <button
-                          key={r}
-                          type="button"
-                          onClick={() => openPortal(r)}
-                          className="h-9 px-3 rounded-lg text-xs font-medium cursor-pointer border whitespace-nowrap transition-colors"
-                          style={{
-                            backgroundColor: 'var(--bg-surface-alt)',
-                            borderColor: 'var(--border-subtle)',
-                            color: 'var(--text-primary)',
-                          }}
-                        >
-                          {r === 'student'
-                            ? 'Student Login'
-                            : r === 'teacher'
-                            ? 'Teacher Login'
-                            : 'IT Login'}
-                        </button>
-                      ))}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span>Vector-only biometrics</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{state.policySettings.qrRotationSeconds}s rotating QR</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span>BLE / GPS proximity</span>
+                    <span aria-hidden="true">·</span>
+                    <span>Single-device binding</span>
                   </div>
                 </div>
               </div>
@@ -2190,9 +2192,9 @@ export const LoginGateway: React.FC = () => {
                 )}
               </div>
             </div>
-          )}
-        </div>
-      </main>
+          </div>
+        </main>
+      </div>
 
       {/* Info Modal — Bottom Sheet on Phones, Centered Dialog on Tablet/Desktop */}
       {infoModal && (

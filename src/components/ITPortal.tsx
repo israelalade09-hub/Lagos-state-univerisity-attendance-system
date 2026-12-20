@@ -108,6 +108,7 @@ export const ITPortal: React.FC = () => {
   // Unified Accounts directory (Students, Teachers, IT) + staff creation state
   const [accountsDir, setAccountsDir] = useState<AllAccountsDirectoryResponse | null>(null);
   const [accountsLoading, setAccountsLoading] = useState(false);
+  const [mongoReconnecting, setMongoReconnecting] = useState(false);
   const [accountsError, setAccountsError] = useState('');
   const [accountSearch, setAccountSearch] = useState('');
   const [accountRoleFilter, setAccountRoleFilter] = useState<'all' | 'student' | 'teacher' | 'it' | 'suspended'>('all');
@@ -217,6 +218,24 @@ export const ITPortal: React.FC = () => {
       setAccountsLoading(false);
     }
   }, []);
+
+  const handleReconnectMongo = useCallback(async () => {
+    setMongoReconnecting(true);
+    setAccountsError('');
+    try {
+      const result = await api.reconnectMongo();
+      await loadAccountsDirectory();
+      if (!result.ok) {
+        setAccountsError(result.mongo.detail);
+      }
+    } catch (err) {
+      setAccountsError(
+        err instanceof Error ? err.message : 'Unable to reach MongoDB right now.'
+      );
+    } finally {
+      setMongoReconnecting(false);
+    }
+  }, [loadAccountsDirectory]);
 
   useEffect(() => {
     if (view === 'accounts') {
@@ -1661,12 +1680,29 @@ export const ITPortal: React.FC = () => {
                     </p>
                   </div>
                 </div>
-                <span
-                  className="font-mono-tabular text-xs font-semibold shrink-0"
-                  style={{ color: 'var(--accent-text)' }}
-                >
-                  {accountsDir?.total ?? allAccounts.length} total
-                </span>
+                <div className="flex items-center gap-3 shrink-0">
+                  {accountsDir && accountsDir.source !== 'mongodb' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleReconnectMongo()}
+                      disabled={mongoReconnecting}
+                      className="h-9 px-3.5 rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-60"
+                      style={{
+                        backgroundColor: 'var(--accent)',
+                        color: '#ffffff',
+                      }}
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${mongoReconnecting ? 'animate-spin' : ''}`} />
+                      {mongoReconnecting ? 'Connecting…' : 'Retry MongoDB'}
+                    </button>
+                  )}
+                  <span
+                    className="font-mono-tabular text-xs font-semibold shrink-0"
+                    style={{ color: 'var(--accent-text)' }}
+                  >
+                    {accountsDir?.total ?? allAccounts.length} total
+                  </span>
+                </div>
               </div>
 
               {accountsError && (

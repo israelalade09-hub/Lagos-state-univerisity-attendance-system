@@ -42,9 +42,18 @@ function sanitizeErrorMessage(err: unknown): string {
   const raw = err instanceof Error ? err.message : 'Unable to reach MongoDB.';
   const redacted = raw.replace(/mongodb(\+srv)?:\/\/[^\s@]+@[^\s/]+/gi, 'mongodb://[redacted]');
   if (/bad auth|authentication failed|auth failed/i.test(redacted)) {
-    return 'bad auth — verify your MongoDB username & password in Settings -> Secrets (URL-encode special characters and confirm the database user exists in Atlas Database Access).';
+    return 'bad auth — verify your MongoDB username & password in Settings -> Secrets and confirm the user exists in Atlas Database Access.';
   }
-  return redacted.slice(0, 180);
+  if (/tlsv1 alert internal error|alert number 80|ssl routines/i.test(redacted)) {
+    return 'TLS handshake rejected by Atlas — add 0.0.0.0/0 (Allow Access from Anywhere) under MongoDB Atlas -> Network Access.';
+  }
+  if (/server selection timed out|etimedout|econnrefused/i.test(redacted)) {
+    return 'connection timed out — in MongoDB Atlas -> Network Access, allow 0.0.0.0/0 and confirm the cluster is active (not paused).';
+  }
+  if (/enotfound|querysrv|eai_again/i.test(redacted)) {
+    return 'cluster hostname not found — verify the mongodb+srv:// host in Settings -> Secrets.';
+  }
+  return redacted.slice(0, 220);
 }
 
 interface NormalizedMongoConfig {
@@ -53,9 +62,26 @@ interface NormalizedMongoConfig {
   diagnostic: string | null;
 }
 
+function encodeMongoCredentialPart(raw: string): string {
+  // If already cleanly percent-encoded with no raw reserved characters, keep as-is
+  if (/%[0-9A-Fa-f]{2}/.test(raw) && !/[@:/?#\[\]\s]/.test(raw)) {
+    return raw;
+  }
+  // Otherwise decode safely once (to avoid double-encoding) and re-encode strictly
+  try {
+    return encodeURIComponent(decodeURIComponent(raw));
+  } catch {
+    return encodeURIComponent(raw);
+  }
+}
+
 function normalizeMongoUri(rawEnv: string | undefined): NormalizedMongoConfig {
   if (!rawEnv) return { uri: null, dbNameFromUri: null, diagnostic: 'MONGODB_URI secret not configured yet.' };
   let cleaned = rawEnv.trim();
+
+  // Strip accidental "MONGODB_URI=" prefix if pasted directly from a .env snippet
+  cleaned = cleaned.replace(/^MONGODB_URI\s*=\s*/i, '').trim();
+
   // Strip accidental surrounding single or double quotes
   if (
     (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
@@ -63,6 +89,9 @@ function normalizeMongoUri(rawEnv: string | undefined): NormalizedMongoConfig {
   ) {
     cleaned = cleaned.slice(1, -1).trim();
   }
+  // Strip any accidental embedded newlines/whitespace
+  cleaned = cleaned.replace(/\r?\n/g, '').trim();
+
   if (!cleaned) {
     return { uri: null, dbNameFromUri: null, diagnostic: 'MONGODB_URI secret is empty.' };
   }
@@ -77,10 +106,30 @@ function normalizeMongoUri(rawEnv: string | undefined): NormalizedMongoConfig {
 
   const scheme = match[1];
   const rest = match[2];
-  // Separate optional credentials using the LAST '@' before the first '/' or '?'
-  const pathStartIdx = rest.search(/[/?]/);
-  const authorityAndCreds = pathStartIdx === -1 ? rest : rest.slice(0, pathStartIdx);
-  const suffix = pathStartIdx === -1 ? '' : rest.slice(pathStartIdx);
+
+  // Find the LAST '@' before any query string so '/', '?', or '@' inside a password won't break parsing
+  const queryIdx = rest.indexOf('?retryWrites=');
+  const searchBound = queryIdx !== -1 ? rest.slice(0, queryIdx) : rest;
+  const hostSeparatorAt = searchBound.lastIndexOf('@');
+
+  let authorityAndCreds: string;
+  let suffix: string;
+  let creds: string | null = null;
+  let hostPart: string;
+
+  if (hostSeparatorAt !== -1) {
+    creds = rest.slice(0, hostSeparatorAt);
+    const afterAt = rest.slice(hostSeparatorAt + 1);
+    const pathStartInHost = afterAt.search(/[/?]/);
+    hostPart = pathStartInHost === -1 ? afterAt : afterAt.slice(0, pathStartInHost);
+    suffix = pathStartInHost === -1 ? '' : afterAt.slice(pathStartInHost);
+    authorityAndCreds = `${creds}@${hostPart}`;
+  } else {
+    const pathStartIdx = rest.search(/[/?]/);
+    authorityAndCreds = pathStartIdx === -1 ? rest : rest.slice(0, pathStartIdx);
+    hostPart = authorityAndCreds;
+    suffix = pathStartIdx === -1 ? '' : rest.slice(pathStartIdx);
+  }
 
   let dbNameFromUri: string | null = null;
   if (suffix.startsWith('/')) {
@@ -90,10 +139,7 @@ function normalizeMongoUri(rawEnv: string | undefined): NormalizedMongoConfig {
     }
   }
 
-  const atIdx = authorityAndCreds.lastIndexOf('@');
-  if (atIdx !== -1) {
-    const creds = authorityAndCreds.slice(0, atIdx);
-    const hostPart = authorityAndCreds.slice(atIdx + 1);
+  if (creds !== null) {
     const colonIdx = creds.indexOf(':');
     if (colonIdx !== -1) {
       const rawUser = creds.slice(0, colonIdx);
@@ -112,9 +158,8 @@ function normalizeMongoUri(rawEnv: string | undefined): NormalizedMongoConfig {
           diagnostic: 'Replace the <username> placeholder in MONGODB_URI with your actual database username.',
         };
       }
-      // Safely encode credentials only if they aren't already percent-encoded
-      const safeUser = /%[0-9A-Fa-f]{2}/.test(rawUser) ? rawUser : encodeURIComponent(rawUser);
-      const safePass = /%[0-9A-Fa-f]{2}/.test(rawPass) ? rawPass : encodeURIComponent(rawPass);
+      const safeUser = encodeMongoCredentialPart(rawUser);
+      const safePass = encodeMongoCredentialPart(rawPass);
       cleaned = `${scheme}${safeUser}:${safePass}@${hostPart}${suffix}`;
     } else {
       cleaned = `${scheme}${authorityAndCreds}${suffix}`;
@@ -144,6 +189,12 @@ class MongoPersistenceAdapter {
   }
 
   public async connectAndHydrate(fallbackSeed: PersistedData): Promise<PersistedData | null> {
+    if (this.client) {
+      await this.client.close().catch(() => undefined);
+      this.client = null;
+      this.db = null;
+    }
+
     const normalized = normalizeMongoUri(process.env.MONGODB_URI);
     this.dbName = process.env.MONGODB_DB_NAME?.trim() || normalized.dbNameFromUri || 'veriroll';
 
@@ -159,8 +210,8 @@ class MongoPersistenceAdapter {
     this.status = 'connecting';
     try {
       const client = new MongoClient(normalized.uri, {
-        serverSelectionTimeoutMS: 5000,
-        connectTimeoutMS: 5000,
+        serverSelectionTimeoutMS: 10000,
+        connectTimeoutMS: 10000,
       });
       await client.connect();
       const db = client.db(this.dbName);
@@ -231,7 +282,7 @@ class MongoPersistenceAdapter {
   }
 
   private async ensureIndexes(db: Db): Promise<void> {
-    await Promise.all([
+    const tasks = [
       db.collection('users').createIndex({ id: 1 }, { unique: true }),
       db.collection('users').createIndex({ email: 1 }, { unique: true }),
       db.collection('users').createIndex({ universityId: 1 }, { unique: true }),
@@ -249,7 +300,13 @@ class MongoPersistenceAdapter {
       db.collection('fraud_flags').createIndex({ id: 1 }, { unique: true }),
       db.collection('rebind_requests').createIndex({ id: 1 }, { unique: true }),
       db.collection('audit_log').createIndex({ id: 1 }, { unique: true }),
-    ]);
+    ];
+    const results = await Promise.allSettled(tasks);
+    for (const r of results) {
+      if (r.status === 'rejected') {
+        console.warn('MongoDB index warning:', sanitizeErrorMessage(r.reason));
+      }
+    }
   }
 
   private async writeFullSnapshot(db: Db, data: PersistedData): Promise<void> {
