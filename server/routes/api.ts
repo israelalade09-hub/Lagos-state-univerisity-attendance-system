@@ -11,6 +11,7 @@ import {
   hashDeviceFull,
   hashPassword,
   isValidEmbeddingVector,
+  revokeAllTokensForUser,
   revokeToken,
   sanitizeCsvCell,
   signAuthToken,
@@ -79,6 +80,16 @@ function requireAuth(req: Request, res: Response, next: NextFunction): void {
   const claims = verifyAuthToken(token);
   if (!claims) {
     res.status(401).json({ error: 'Session expired or revoked. Please sign in again.' });
+    return;
+  }
+  const actorId = claims.impersonatedBy ? claims.impersonatedBy.userId : claims.sub;
+  const actor = store.data.users.find((u) => u.id === actorId);
+  if (!actor || actor.accountStatus === 'suspended') {
+    res.status(403).json({
+      error: actor?.accountStatus === 'suspended'
+        ? 'Your account has been suspended by IT. Contact campus IT support.'
+        : 'Account no longer exists. Please sign in again.',
+    });
     return;
   }
   req.auth = claims;
@@ -221,6 +232,7 @@ function buildAuthSessionResponse(claims: AuthTokenClaims) {
     mfaVerified: claims.mfaVerified,
     deviceMatchStatus: claims.deviceMatchStatus,
     signedInAt: new Date(claims.iat).toISOString(),
+    ...(claims.impersonatedBy ? { impersonatedBy: claims.impersonatedBy } : {}),
   };
 }
 
@@ -272,6 +284,7 @@ apiRouter.get('/auth/status', (_req, res) => {
   res.json({
     itSetupRequired: !store.isITPasswordConfigured(),
     itUsingEnvOverride: store.isITUsingEnvOverride(),
+    itRegisterCodeConfigured: store.isITRegisterCodeConfigured(),
     itLockout: {
       failedAttempts: lock.failedAttempts,
       lockedUntil: lock.lockedUntil,
@@ -279,7 +292,7 @@ apiRouter.get('/auth/status', (_req, res) => {
   });
 });
 
-// One-time atomic IT admin password setup (locked permanently once claimed or when env override is set)
+// One-time atomic IT admin setup (locked permanently once claimed or when env override is set)
 apiRouter.post('/auth/it/setup', authLimiter, (req, res) => {
   if (store.isITPasswordConfigured()) {
     res.status(409).json({
@@ -289,8 +302,14 @@ apiRouter.post('/auth/it/setup', authLimiter, (req, res) => {
     });
     return;
   }
+  const name = safeStr(req.body?.name, 100);
+  const email = safeStr(req.body?.email, 120).toLowerCase();
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
   const confirmPassword = typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : password;
+  if (email && !isValidEmail(email)) {
+    res.status(400).json({ error: 'Enter a valid IT email address.' });
+    return;
+  }
   if (password.length < 8 || password.length > 128) {
     res.status(400).json({ error: 'Choose a password between 8 and 128 characters.' });
     return;
@@ -299,12 +318,84 @@ apiRouter.post('/auth/it/setup', authLimiter, (req, res) => {
     res.status(400).json({ error: 'Passwords do not match.' });
     return;
   }
-  const claimed = store.claimITPassword(password);
+  const claimed = store.claimITPassword(password, { name, email });
   if (!claimed) {
     res.status(409).json({ error: 'IT admin password has already been set.' });
     return;
   }
-  res.status(201).json({ ok: true, message: 'IT admin password set. You can now sign in with MFA.' });
+  const primaryIT = store.data.users.find((u) => u.id === 'u-it-1' || u.role === 'it');
+  res.status(201).json({
+    ok: true,
+    email: primaryIT?.email ?? email,
+    message: 'IT admin account saved. You can now sign in with your email and MFA.',
+  });
+});
+
+// Additional IT personnel self-registration gated by server-side IT_REGISTER_CODE secret
+apiRouter.post('/auth/it/register', authLimiter, (req, res) => {
+  if (!store.isITRegisterCodeConfigured()) {
+    res.status(403).json({
+      error: 'Additional IT self-registration requires IT_REGISTER_CODE in Settings -> Secrets, or an existing IT admin can add you from the IT Console.',
+    });
+    return;
+  }
+  const inviteCode = safeStr(req.body?.inviteCode, 128);
+  if (!store.verifyITRegisterCode(inviteCode)) {
+    store.appendAudit('system', 'Auth Guard', 'auth', 'Invalid IT invite code', 'Rejected IT personnel registration due to invalid invite code.');
+    res.status(403).json({ error: 'Invalid IT registration invite code.' });
+    return;
+  }
+  const name = safeStr(req.body?.name, 100);
+  const email = safeStr(req.body?.email, 120).toLowerCase();
+  const department = safeStr(req.body?.department, 80) || 'Identity & Campus Security';
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  const confirmPassword = typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : password;
+  if (!name || name.length < 2) {
+    res.status(400).json({ error: 'Enter your full name.' });
+    return;
+  }
+  if (!email || !isValidEmail(email)) {
+    res.status(400).json({ error: 'Enter a valid IT email address.' });
+    return;
+  }
+  if (password.length < 8 || password.length > 128) {
+    res.status(400).json({ error: 'Password must be between 8 and 128 characters.' });
+    return;
+  }
+  if (password !== confirmPassword) {
+    res.status(400).json({ error: 'Passwords do not match.' });
+    return;
+  }
+  if (store.data.users.some((u) => u.email.toLowerCase() === email)) {
+    res.status(409).json({ error: 'An account with that email already exists.' });
+    return;
+  }
+  const newIT: ServerUser = {
+    id: `u-it-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+    name,
+    universityId: `IT-${crypto.randomInt(1000, 9999)}`,
+    email,
+    role: 'it',
+    department,
+    passwordHash: hashPassword(password),
+    enrolledAt: null,
+    consentRecordId: null,
+    embeddingStatus: 'pending',
+    encryptedEmbedding: null,
+    boundDeviceFingerprint: null,
+    boundDeviceHashFull: null,
+    deviceLabel: null,
+    previousDeviceId: null,
+    accessibilityFallback: false,
+  };
+  store.data.users.push(newIT);
+  store.scheduleSave();
+  store.appendAudit('system', 'Auth Guard', 'auth', 'IT personnel registered', `Registered ${newIT.name} (${newIT.email}) using valid IT_REGISTER_CODE.`);
+  res.status(201).json({
+    ok: true,
+    user: store.toSafeUser(newIT),
+    message: 'IT personnel account created. Sign in with your email, password, and MFA.',
+  });
 });
 
 // =============================================================================
@@ -345,6 +436,11 @@ apiRouter.post('/auth/student/login', authLimiter, (req, res) => {
   if (!student || !verifyPassword(password, student.passwordHash)) {
     store.appendAudit('system', 'Auth Guard', 'auth', 'Failed student login', `Rejected sign-in for ${identifier}.`);
     res.status(401).json({ error: 'Invalid student email, matriculation number, phone, or password.' });
+    return;
+  }
+  if (student.accountStatus === 'suspended') {
+    store.appendAudit('system', 'Auth Guard', 'auth', 'Suspended student login blocked', `Blocked suspended student ${student.email}.`);
+    res.status(403).json({ error: 'Your account has been suspended by IT. Contact campus IT support.' });
     return;
   }
 
@@ -697,6 +793,11 @@ apiRouter.post('/auth/teacher/sso', authLimiter, (req, res) => {
     res.status(404).json({ error: 'Faculty SSO account not found.' });
     return;
   }
+  if (teacher.accountStatus === 'suspended') {
+    store.appendAudit('system', 'Auth Guard', 'auth', 'Suspended teacher SSO blocked', `Blocked suspended teacher ${teacher.email}.`);
+    res.status(403).json({ error: 'Your faculty account has been suspended by IT.' });
+    return;
+  }
 
   const { token, claims } = signAuthToken(
     {
@@ -746,6 +847,11 @@ apiRouter.post('/auth/teacher/login', authLimiter, (req, res) => {
     res.status(401).json({ error: 'Invalid faculty credentials.' });
     return;
   }
+  if (teacher.accountStatus === 'suspended') {
+    store.appendAudit('system', 'Auth Guard', 'auth', 'Suspended teacher login blocked', `Blocked suspended teacher ${teacher.email}.`);
+    res.status(403).json({ error: 'Your faculty account has been suspended by IT.' });
+    return;
+  }
 
   const challenge = createOTPChallenge(teacher.id, 'teacher_mfa', 300);
   res.json({
@@ -768,6 +874,10 @@ apiRouter.post('/auth/teacher/mfa', otpLimiter, (req, res) => {
   const teacher = store.data.users.find((u) => u.id === result.userId && u.role === 'teacher');
   if (!teacher) {
     res.status(404).json({ error: 'Teacher account not found.' });
+    return;
+  }
+  if (teacher.accountStatus === 'suspended') {
+    res.status(403).json({ error: 'Your faculty account has been suspended by IT.' });
     return;
   }
   const { token, claims } = signAuthToken(
@@ -821,7 +931,17 @@ apiRouter.post('/auth/it/login', authLimiter, (req, res) => {
       (u.email.toLowerCase() === email || u.universityId.toLowerCase() === email)
   );
 
-  if (!itUser || !password || !store.verifyITPassword(password)) {
+  const isPrimaryIT = itUser && (itUser.id === 'u-it-1' || !itUser.passwordHash);
+  const passwordValid = Boolean(
+    itUser &&
+      password &&
+      (isPrimaryIT
+        ? store.verifyITPassword(password)
+        : verifyPassword(password, itUser.passwordHash) ||
+          (store.isITUsingEnvOverride() && store.verifyITPassword(password)))
+  );
+
+  if (!itUser || !passwordValid) {
     const attempt = recordFailedITAttempt(email);
     res.status(attempt.locked ? 423 : 401).json({
       error: attempt.locked
@@ -829,6 +949,11 @@ apiRouter.post('/auth/it/login', authLimiter, (req, res) => {
         : `Invalid IT credentials. Attempt ${attempt.failedAttempts}/4.`,
       itLockout: { failedAttempts: attempt.failedAttempts, lockedUntil: attempt.lockedUntil },
     });
+    return;
+  }
+  if (itUser.accountStatus === 'suspended') {
+    store.appendAudit('system', 'Auth Guard', 'auth', 'Suspended IT login blocked', `Blocked suspended IT account ${itUser.email}.`);
+    res.status(403).json({ error: 'This IT account has been suspended by another IT administrator.' });
     return;
   }
 
@@ -869,6 +994,10 @@ apiRouter.post('/auth/it/mfa', otpLimiter, (req, res) => {
   const itUser = store.data.users.find((u) => u.id === result.userId && u.role === 'it');
   if (!itUser) {
     res.status(404).json({ error: 'IT account not found.' });
+    return;
+  }
+  if (itUser.accountStatus === 'suspended') {
+    res.status(403).json({ error: 'This IT account has been suspended by another IT administrator.' });
     return;
   }
 
@@ -2187,6 +2316,469 @@ apiRouter.delete('/admin/enrollments/:userId', adminWriteLimiter, requireAuth, r
   store.scheduleSave();
   store.emit('roster_updated');
   res.json({ ok: true, user: store.toSafeUser(user) });
+});
+
+// IT review full safe student credential/account details
+apiRouter.get('/admin/students/:userId', requireAuth, requireRole('it'), (req, res) => {
+  const user = store.data.users.find((u) => u.id === req.params.userId && u.role === 'student');
+  if (!user) {
+    res.status(404).json({ error: 'Student not found.' });
+    return;
+  }
+  const enrolledCourses = store.data.sessions
+    .filter((s) => s.enrolledStudentIds.includes(user.id))
+    .map((s) => ({ id: s.id, courseCode: s.courseCode, title: s.title, section: s.section, status: s.status }));
+  const attendanceCount = store.data.attendance.filter((a) => a.userId === user.id).length;
+  const fraudFlagCount = store.data.fraudFlags.filter((f) => f.userId === user.id).length;
+  const rebindCount = store.data.rebindRequests.filter((r) => r.userId === user.id).length;
+
+  res.json({
+    student: store.toSafeUser(user),
+    hasPasswordCredential: Boolean(user.passwordHash),
+    hasEncryptedEmbedding: Boolean(user.encryptedEmbedding),
+    stats: {
+      enrolledCoursesCount: enrolledCourses.length,
+      attendanceCount,
+      fraudFlagCount,
+      rebindCount,
+    },
+    enrolledCourses,
+  });
+});
+
+// IT permanently delete a student account & ALL credentials/records from DB (memory + local + MongoDB)
+apiRouter.delete('/admin/students/:userId', adminWriteLimiter, requireAuth, requireRole('it'), async (req, res) => {
+  const userId = safeStr(req.params.userId, 80);
+  const idx = store.data.users.findIndex((u) => u.id === userId && u.role === 'student');
+  if (idx === -1) {
+    res.status(404).json({ error: 'Student account not found.' });
+    return;
+  }
+  const target = store.data.users[idx];
+
+  // Immediately revoke any active Bearer tokens issued to this student
+  revokeAllTokensForUser(userId);
+
+  // Cascade delete from in-memory store
+  store.data.users.splice(idx, 1);
+  store.data.attendance = store.data.attendance.filter((a) => a.userId !== userId);
+  store.data.fraudFlags = store.data.fraudFlags.filter((f) => f.userId !== userId);
+  store.data.rebindRequests = store.data.rebindRequests.filter((r) => r.userId !== userId);
+  for (const ses of store.data.sessions) {
+    if (ses.enrolledStudentIds.includes(userId)) {
+      ses.enrolledStudentIds = ses.enrolledStudentIds.filter((id) => id !== userId);
+    }
+  }
+  if (store.data.reverifyPrompt?.targetUserId === userId) {
+    store.data.reverifyPrompt = null;
+  }
+
+  // Cascade delete in MongoDB if connected
+  await mongoAdapter.deleteStudentCascade(userId);
+
+  store.appendAudit(
+    'it',
+    req.auth!.name,
+    'enrollment',
+    'Student account permanently deleted',
+    `Deleted ${target.name} (${target.matricNumber ?? target.universityId}, ${target.email}) along with password credentials, encrypted embedding, attendance records, fraud flags, and re-bind history.`
+  );
+  store.scheduleSave();
+  store.emit('roster_updated');
+  res.json({ ok: true, deletedUserId: userId, deletedEmail: target.email });
+});
+
+// IT view all IT personnel accounts stored in the database (never exposes password hashes)
+apiRouter.get('/admin/it-users', requireAuth, requireRole('it'), async (_req, res) => {
+  const [mongoHealth, dbITUsers] = await Promise.all([
+    mongoAdapter.getHealth(),
+    mongoAdapter.listITAccounts(),
+  ]);
+  const usingMongo = dbITUsers !== null && mongoHealth.status === 'connected';
+  const rawAccounts = usingMongo
+    ? dbITUsers
+    : store.data.users.filter((u) => u.role === 'it');
+  const envOverride = store.isITUsingEnvOverride();
+
+  const accounts = rawAccounts.map((u) => {
+    const isPrimary = u.id === 'u-it-1';
+    const hasPasswordCredential = isPrimary
+      ? envOverride || Boolean(u.passwordHash) || store.isITPasswordConfigured()
+      : Boolean(u.passwordHash);
+    const authMethod: 'env_override' | 'scrypt_hash' | 'unconfigured' = isPrimary && envOverride
+      ? 'env_override'
+      : hasPasswordCredential
+      ? 'scrypt_hash'
+      : 'unconfigured';
+
+    return {
+      id: u.id,
+      name: u.name,
+      email: u.email,
+      universityId: u.universityId,
+      department: u.department,
+      hasPasswordCredential,
+      authMethod,
+      isPrimary,
+    };
+  });
+
+  res.json({
+    source: usingMongo ? 'mongodb' : 'local_fallback',
+    mongo: {
+      status: mongoHealth.status,
+      configured: mongoHealth.configured,
+      dbName: mongoHealth.dbName,
+      latencyMs: mongoHealth.latencyMs,
+      detail: mongoHealth.detail,
+    },
+    total: accounts.length,
+    accounts,
+  });
+});
+
+// IT create additional IT personnel accounts (requires authenticated IT role)
+apiRouter.post('/admin/it-users', adminWriteLimiter, requireAuth, requireRole('it'), (req, res) => {
+  const name = safeStr(req.body?.name, 100);
+  const email = safeStr(req.body?.email, 120).toLowerCase();
+  const staffId = safeStr(req.body?.universityId, 32).toUpperCase() || `IT-${crypto.randomInt(1000, 9999)}`;
+  const department = safeStr(req.body?.department, 80) || 'Identity & Campus Security';
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+  if (!name || name.length < 2) {
+    res.status(400).json({ error: 'Enter the staff member’s full name.' });
+    return;
+  }
+  if (!email || !isValidEmail(email)) {
+    res.status(400).json({ error: 'Enter a valid email address.' });
+    return;
+  }
+  if (password.length < 8 || password.length > 128) {
+    res.status(400).json({ error: 'Password must be between 8 and 128 characters.' });
+    return;
+  }
+  if (store.data.users.some((u) => u.email.toLowerCase() === email || u.universityId.toUpperCase() === staffId)) {
+    res.status(409).json({ error: 'A user with that email or staff ID already exists.' });
+    return;
+  }
+
+  const newIT: ServerUser = {
+    id: `u-it-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+    name,
+    universityId: staffId,
+    email,
+    role: 'it',
+    department,
+    passwordHash: hashPassword(password),
+    enrolledAt: null,
+    consentRecordId: null,
+    embeddingStatus: 'pending',
+    encryptedEmbedding: null,
+    boundDeviceFingerprint: null,
+    boundDeviceHashFull: null,
+    deviceLabel: null,
+    previousDeviceId: null,
+    accessibilityFallback: false,
+  };
+  store.data.users.push(newIT);
+  store.appendAudit('it', req.auth!.name, 'auth', 'IT personnel added', `Registered ${newIT.name} (${newIT.email}, ${newIT.universityId}) with IT Console privileges.`);
+  store.scheduleSave();
+  res.status(201).json({ ok: true, user: store.toSafeUser(newIT) });
+});
+
+// IT access any student's dashboard by email / matric number / userId (short-lived audited token)
+apiRouter.post('/admin/impersonate-student', adminWriteLimiter, requireAuth, requireRole('it'), (req, res) => {
+  const identifier = safeStr(req.body?.email || req.body?.identifier || req.body?.userId, 120).toLowerCase();
+  if (!identifier) {
+    res.status(400).json({ error: 'Enter a student email or matriculation number.' });
+    return;
+  }
+  const student = store.data.users.find(
+    (u) =>
+      u.role === 'student' &&
+      (u.email.toLowerCase() === identifier ||
+        u.id.toLowerCase() === identifier ||
+        u.universityId.toLowerCase() === identifier ||
+        (u.matricNumber && u.matricNumber.toLowerCase() === identifier))
+  );
+  if (!student) {
+    res.status(404).json({ error: 'No student account matched that email or matriculation number.' });
+    return;
+  }
+
+  const { token, claims } = signAuthToken(
+    {
+      sub: student.id,
+      role: 'student',
+      name: student.name,
+      email: student.email,
+      universityId: student.universityId,
+      authMethod: 'student_device',
+      mfaVerified: true,
+      deviceMatchStatus: 'verified',
+      impersonatedBy: {
+        userId: req.auth!.sub,
+        name: req.auth!.name,
+        email: req.auth!.email,
+      },
+    },
+    60 * 30
+  );
+
+  store.appendAudit(
+    'it',
+    req.auth!.name,
+    'auth',
+    'IT accessed student dashboard',
+    `${req.auth!.email} opened support view for ${student.name} (${student.email}, ${student.matricNumber ?? student.universityId}).`
+  );
+
+  res.json({
+    token,
+    authSession: buildAuthSessionResponse(claims),
+    user: store.toSafeUser(student),
+  });
+});
+
+// Unified IT Accounts Directory — lists ALL students, teachers, and IT accounts (never exposes password hashes)
+apiRouter.get('/admin/accounts', requireAuth, requireRole('it'), async (_req, res) => {
+  const [mongoHealth, dbUsers] = await Promise.all([
+    mongoAdapter.getHealth(),
+    mongoAdapter.listAllAccounts(),
+  ]);
+  const usingMongo = dbUsers !== null && mongoHealth.status === 'connected';
+  const rawAccounts = usingMongo ? dbUsers : store.data.users;
+  const envOverride = store.isITUsingEnvOverride();
+
+  const counts = { student: 0, teacher: 0, it: 0, suspended: 0 };
+  const accounts = rawAccounts.map((u) => {
+    counts[u.role] += 1;
+    const status = u.accountStatus === 'suspended' ? 'suspended' : 'active';
+    if (status === 'suspended') counts.suspended += 1;
+    const isPrimary = u.id === 'u-it-1';
+    const hasPasswordCredential =
+      u.role === 'it' && isPrimary
+        ? envOverride || Boolean(u.passwordHash) || store.isITPasswordConfigured()
+        : Boolean(u.passwordHash);
+    const authMethod: 'env_override' | 'scrypt_hash' | 'unconfigured' =
+      u.role === 'it' && isPrimary && envOverride
+        ? 'env_override'
+        : hasPasswordCredential
+        ? 'scrypt_hash'
+        : 'unconfigured';
+
+    const enrolledCoursesCount =
+      u.role === 'student'
+        ? store.data.sessions.filter((s) => s.enrolledStudentIds.includes(u.id)).length
+        : u.role === 'teacher'
+        ? store.data.sessions.filter((s) => s.teacherId === u.id).length
+        : 0;
+    const attendanceCount =
+      u.role === 'student'
+        ? store.data.attendance.filter((a) => a.userId === u.id).length
+        : 0;
+
+    return {
+      id: u.id,
+      name: u.name,
+      email: u.email,
+      universityId: u.universityId,
+      matricNumber: u.matricNumber ?? null,
+      department: u.department,
+      level: u.level ?? null,
+      phone: u.phone ?? null,
+      role: u.role,
+      accountStatus: status,
+      suspendedAt: u.suspendedAt ?? null,
+      suspendedReason: u.suspendedReason ?? null,
+      hasPasswordCredential,
+      authMethod,
+      isPrimary,
+      embeddingStatus: u.embeddingStatus,
+      enrolledCoursesCount,
+      attendanceCount,
+    };
+  });
+
+  res.json({
+    source: usingMongo ? 'mongodb' : 'local_fallback',
+    mongo: {
+      status: mongoHealth.status,
+      configured: mongoHealth.configured,
+      dbName: mongoHealth.dbName,
+      latencyMs: mongoHealth.latencyMs,
+      detail: mongoHealth.detail,
+    },
+    total: accounts.length,
+    counts,
+    accounts,
+  });
+});
+
+// IT suspend or reactivate ANY user account (student, teacher, or IT)
+apiRouter.patch('/admin/accounts/:userId/status', adminWriteLimiter, requireAuth, requireRole('it'), (req, res) => {
+  const userId = safeStr(req.params.userId, 80);
+  const status = req.body?.status === 'suspended' ? 'suspended' : req.body?.status === 'active' ? 'active' : null;
+  const reason = safeStr(req.body?.reason, 200) || null;
+  if (!status) {
+    res.status(400).json({ error: 'Status must be "active" or "suspended".' });
+    return;
+  }
+
+  const target = store.data.users.find((u) => u.id === userId);
+  if (!target) {
+    res.status(404).json({ error: 'Account not found.' });
+    return;
+  }
+  if (status === 'suspended' && target.id === req.auth!.sub) {
+    res.status(400).json({ error: 'You cannot suspend your own active IT account.' });
+    return;
+  }
+  if (status === 'suspended' && target.role === 'it') {
+    const otherActiveIT = store.data.users.filter(
+      (u) => u.role === 'it' && u.id !== target.id && u.accountStatus !== 'suspended'
+    );
+    if (otherActiveIT.length === 0) {
+      res.status(400).json({ error: 'Cannot suspend the last active IT administrator.' });
+      return;
+    }
+  }
+
+  target.accountStatus = status;
+  target.suspendedAt = status === 'suspended' ? new Date().toISOString() : null;
+  target.suspendedReason = status === 'suspended' ? reason || 'Suspended by IT administrator' : null;
+
+  if (status === 'suspended') {
+    revokeAllTokensForUser(target.id);
+  }
+
+  store.appendAudit(
+    'it',
+    req.auth!.name,
+    'auth',
+    status === 'suspended' ? 'Account login suspended' : 'Account login reactivated',
+    `${status === 'suspended' ? 'Suspended' : 'Reactivated'} ${target.role} account ${target.name} (${target.email})${reason ? ` · ${reason}` : ''}.`
+  );
+  store.scheduleSave();
+  store.emit('roster_updated');
+  res.json({ ok: true, user: store.toSafeUser(target) });
+});
+
+// IT access ANY account's dashboard (student, teacher, or another IT account) via short-lived audited token
+apiRouter.post('/admin/impersonate-account', adminWriteLimiter, requireAuth, requireRole('it'), (req, res) => {
+  const identifier = safeStr(req.body?.userId || req.body?.email || req.body?.identifier, 120).toLowerCase();
+  if (!identifier) {
+    res.status(400).json({ error: 'Provide an account ID or email address.' });
+    return;
+  }
+  const target = store.data.users.find(
+    (u) =>
+      u.id.toLowerCase() === identifier ||
+      u.email.toLowerCase() === identifier ||
+      u.universityId.toLowerCase() === identifier ||
+      (u.matricNumber && u.matricNumber.toLowerCase() === identifier)
+  );
+  if (!target) {
+    res.status(404).json({ error: 'Account not found.' });
+    return;
+  }
+  if (target.id === req.auth!.sub) {
+    res.status(400).json({ error: 'You are already signed in to this account.' });
+    return;
+  }
+
+  const authMethod =
+    target.role === 'student'
+      ? 'student_device'
+      : target.role === 'teacher'
+      ? 'teacher_sso'
+      : 'it_password_mfa';
+
+  const { token, claims } = signAuthToken(
+    {
+      sub: target.id,
+      role: target.role,
+      name: target.name,
+      email: target.email,
+      universityId: target.universityId,
+      authMethod,
+      mfaVerified: true,
+      deviceMatchStatus: target.role === 'student' ? 'verified' : 'not_required',
+      impersonatedBy: {
+        userId: req.auth!.sub,
+        name: req.auth!.name,
+        email: req.auth!.email,
+      },
+    },
+    60 * 30
+  );
+
+  store.appendAudit(
+    'it',
+    req.auth!.name,
+    'auth',
+    `IT accessed ${target.role} dashboard`,
+    `${req.auth!.email} opened support view for ${target.name} (${target.role}, ${target.email}).`
+  );
+
+  res.json({
+    token,
+    authSession: buildAuthSessionResponse(claims),
+    user: store.toSafeUser(target),
+  });
+});
+
+// IT permanently delete ANY account (student, teacher, or IT) from database
+apiRouter.delete('/admin/accounts/:userId', adminWriteLimiter, requireAuth, requireRole('it'), async (req, res) => {
+  const userId = safeStr(req.params.userId, 80);
+  const targetIdx = store.data.users.findIndex((u) => u.id === userId);
+  if (targetIdx === -1) {
+    res.status(404).json({ error: 'Account not found.' });
+    return;
+  }
+  const target = store.data.users[targetIdx];
+
+  if (target.id === req.auth!.sub) {
+    res.status(400).json({ error: 'You cannot delete the IT account you are currently signed in with.' });
+    return;
+  }
+  if (target.role === 'it') {
+    const remainingIT = store.data.users.filter((u) => u.role === 'it' && u.id !== target.id);
+    if (remainingIT.length === 0) {
+      res.status(400).json({ error: 'Cannot delete the last remaining IT administrator account.' });
+      return;
+    }
+  }
+
+  revokeAllTokensForUser(target.id);
+  store.data.users.splice(targetIdx, 1);
+
+  if (target.role === 'student') {
+    store.data.attendance = store.data.attendance.filter((a) => a.userId !== userId);
+    store.data.fraudFlags = store.data.fraudFlags.filter((f) => f.userId !== userId);
+    store.data.rebindRequests = store.data.rebindRequests.filter((r) => r.userId !== userId);
+    for (const ses of store.data.sessions) {
+      ses.enrolledStudentIds = ses.enrolledStudentIds.filter((id) => id !== userId);
+    }
+  }
+
+  await mongoAdapter.deleteAccountCascade(target.id, target.role);
+
+  store.appendAudit(
+    'it',
+    req.auth!.name,
+    'enrollment',
+    `${target.role.toUpperCase()} account permanently deleted`,
+    `Deleted ${target.name} (${target.role}, ${target.universityId}, ${target.email}) and login credentials from the database.`
+  );
+  store.scheduleSave();
+  store.emit('roster_updated');
+  res.json({
+    ok: true,
+    deletedUserId: target.id,
+    deletedEmail: target.email,
+    deletedRole: target.role,
+  });
 });
 
 apiRouter.get('/admin/audit-log', requireAuth, requireRole('it'), (_req, res) => {

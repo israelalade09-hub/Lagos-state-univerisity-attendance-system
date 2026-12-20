@@ -16,6 +16,11 @@ export interface AuthSession {
   mfaVerified: boolean;
   deviceMatchStatus: 'verified' | 'unrecognized' | 'not_required';
   signedInAt: string;
+  impersonatedBy?: {
+    userId: string;
+    name: string;
+    email: string;
+  };
 }
 
 export interface DirectoryUser {
@@ -39,6 +44,9 @@ export interface DirectoryUser {
   previousDeviceId: string | null;
   accessibilityFallback: boolean;
   assignedCourseCodes?: string[];
+  accountStatus?: 'active' | 'suspended';
+  suspendedAt?: string | null;
+  suspendedReason?: string | null;
   passwordDemo?: string;
 }
 

@@ -340,6 +340,61 @@ class MongoPersistenceAdapter {
     await Promise.all(ops);
   }
 
+  public async deleteStudentCascade(userId: string): Promise<void> {
+    await this.deleteAccountCascade(userId, 'student');
+  }
+
+  public async deleteAccountCascade(userId: string, role: 'student' | 'teacher' | 'it'): Promise<void> {
+    if (!this.isConnected() || !this.db) return;
+    try {
+      const ops: Promise<unknown>[] = [
+        this.db.collection('users').deleteOne({ id: userId }),
+      ];
+      if (role === 'student') {
+        ops.push(
+          this.db.collection('attendance').deleteMany({ userId }),
+          this.db.collection('fraud_flags').deleteMany({ userId }),
+          this.db.collection('rebind_requests').deleteMany({ userId }),
+          this.db.collection('sessions').updateMany(
+            { enrolledStudentIds: userId },
+            { $pull: { enrolledStudentIds: userId } } as unknown as Record<string, unknown>
+          )
+        );
+      }
+      await Promise.all(ops);
+    } catch (err) {
+      this.lastError = sanitizeErrorMessage(err);
+    }
+  }
+
+  public async listAllAccounts(): Promise<ServerUser[] | null> {
+    if (!this.isConnected() || !this.db) return null;
+    try {
+      const docs = await this.db
+        .collection<ServerUser>('users')
+        .find({}, { projection: { _id: 0 } })
+        .toArray();
+      return docs as ServerUser[];
+    } catch (err) {
+      this.lastError = sanitizeErrorMessage(err);
+      return null;
+    }
+  }
+
+  public async listITAccounts(): Promise<ServerUser[] | null> {
+    if (!this.isConnected() || !this.db) return null;
+    try {
+      const docs = await this.db
+        .collection<ServerUser>('users')
+        .find({ role: 'it' }, { projection: { _id: 0 } })
+        .toArray();
+      return docs as ServerUser[];
+    } catch (err) {
+      this.lastError = sanitizeErrorMessage(err);
+      return null;
+    }
+  }
+
   public queueSync(data: PersistedData): void {
     if (!this.isConnected() || !this.db) return;
     // Clone cheaply to avoid mutation races during async flush

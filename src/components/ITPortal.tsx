@@ -1,26 +1,47 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  ArrowLeft,
+  Ban,
   CheckCircle2,
   ClipboardList,
+  Database,
+  Eye,
+  LogIn,
   RefreshCw,
   Search,
   Settings2,
   ShieldAlert,
+  ShieldCheck,
   Smartphone,
   Trash2,
   Upload,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
+import {
+  AllAccountsDirectoryResponse,
+  AllAccountSummary,
+  api,
+  StudentReviewResponse,
+} from '../lib/api';
 import { INITIAL_SYSTEM_SERVICES } from '../data/seedData';
 import { useVeriRoll } from '../context/VeriRollContext';
 import { AuditCategory, FraudFlagType, FraudSeverity } from '../types/attendance';
+import { PasswordInput } from './PasswordInput';
 import { ResponsiveDrawer } from './ResponsiveDrawer';
 import { TopBar } from './TopBar';
 
-type ITView = 'fraud' | 'rebind' | 'enrollments' | 'audit' | 'health' | 'settings';
+type ITView =
+  | 'fraud'
+  | 'rebind'
+  | 'enrollments'
+  | 'accounts'
+  | 'audit'
+  | 'health'
+  | 'settings';
 
 function formatStamp(iso: string): string {
   const d = new Date(iso);
@@ -40,6 +61,14 @@ export const ITPortal: React.FC = () => {
     decideRebindRequest,
     resetEnrollment,
     requestDataDeletion,
+    deleteStudentAccount,
+    deleteAnyAccount,
+    setAccountStatus,
+    openStudentDashboardAsIT,
+    openAccountDashboardAsIT,
+    canReturnToIT,
+    exitITSupportView,
+    createITUser,
     bulkImportStudents,
     updatePolicySettings,
     toggleGracefulDegradation,
@@ -58,12 +87,41 @@ export const ITPortal: React.FC = () => {
   const [flagSort, setFlagSort] = useState<'newest' | 'severity'>('newest');
   const [fraudNote, setFraudNote] = useState<Record<string, string>>({});
 
-  // Enrollment search + bulk CSV modal
+  // Enrollment search + bulk CSV modal + student dashboard lookup
   const [enrollSearch, setEnrollSearch] = useState('');
+  const [impersonateEmail, setImpersonateEmail] = useState('');
+  const [impersonateBusy, setImpersonateBusy] = useState(false);
+  const [impersonateError, setImpersonateError] = useState('');
   const [importOpen, setImportOpen] = useState(false);
   const [csvText, setCsvText] = useState(
     'Clara Jensen,STU-21004,clara.jensen@university.edu,Computer Science\nOwen Park,STU-21019,owen.park@university.edu,Data Science'
   );
+
+  // Student review & permanent delete modal
+  const [reviewStudentId, setReviewStudentId] = useState<string | null>(null);
+  const [reviewData, setReviewData] = useState<StudentReviewResponse | null>(null);
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [reviewError, setReviewError] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+
+  // Unified Accounts directory (Students, Teachers, IT) + staff creation state
+  const [accountsDir, setAccountsDir] = useState<AllAccountsDirectoryResponse | null>(null);
+  const [accountsLoading, setAccountsLoading] = useState(false);
+  const [accountsError, setAccountsError] = useState('');
+  const [accountSearch, setAccountSearch] = useState('');
+  const [accountRoleFilter, setAccountRoleFilter] = useState<'all' | 'student' | 'teacher' | 'it' | 'suspended'>('all');
+  const [actionBusyId, setActionBusyId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<AllAccountSummary | null>(null);
+  const [deleteTargetBusy, setDeleteTargetBusy] = useState(false);
+  const [deleteTargetError, setDeleteTargetError] = useState('');
+  const [itStaffName, setItStaffName] = useState('');
+  const [itStaffEmail, setItStaffEmail] = useState('');
+  const [itStaffId, setItStaffId] = useState('');
+  const [itStaffDept, setItStaffDept] = useState('Information Security');
+  const [itStaffPass, setItStaffPass] = useState('');
+  const [itStaffBusy, setItStaffBusy] = useState(false);
+  const [itStaffError, setItStaffError] = useState('');
 
   // Audit log filters
   const [auditCategory, setAuditCategory] = useState<'all' | AuditCategory>('all');
@@ -145,6 +203,84 @@ export const ITPortal: React.FC = () => {
     });
   }, [state.auditLog, auditCategory, auditSearch]);
 
+  const loadAccountsDirectory = useCallback(async () => {
+    setAccountsLoading(true);
+    setAccountsError('');
+    try {
+      const data = await api.getAllAccounts();
+      setAccountsDir(data);
+    } catch (err) {
+      setAccountsError(
+        err instanceof Error ? err.message : 'Unable to load accounts from the database.'
+      );
+    } finally {
+      setAccountsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (view === 'accounts') {
+      void loadAccountsDirectory();
+    }
+  }, [view, loadAccountsDirectory]);
+
+  const fallbackAccounts: AllAccountSummary[] = useMemo(
+    () =>
+      state.users.map((u) => ({
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        universityId: u.universityId,
+        matricNumber: u.matricNumber ?? null,
+        department: u.department,
+        level: u.level ?? null,
+        phone: u.phone ?? null,
+        role: u.role,
+        accountStatus: u.accountStatus ?? 'active',
+        suspendedAt: u.suspendedAt ?? null,
+        suspendedReason: u.suspendedReason ?? null,
+        hasPasswordCredential: true,
+        authMethod: 'scrypt_hash',
+        isPrimary: u.id === 'u-it-1',
+        embeddingStatus: u.embeddingStatus,
+        enrolledCoursesCount: 0,
+        attendanceCount: 0,
+      })),
+    [state.users]
+  );
+
+  const allAccounts = accountsDir?.accounts ?? fallbackAccounts;
+  const accountCounts = useMemo(() => {
+    if (accountsDir?.counts) return accountsDir.counts;
+    return allAccounts.reduce(
+      (acc, u) => {
+        acc[u.role] += 1;
+        if (u.accountStatus === 'suspended') acc.suspended += 1;
+        return acc;
+      },
+      { student: 0, teacher: 0, it: 0, suspended: 0 }
+    );
+  }, [accountsDir, allAccounts]);
+
+  const filteredAccounts = useMemo(() => {
+    const q = accountSearch.trim().toLowerCase();
+    return allAccounts.filter((acc) => {
+      if (accountRoleFilter === 'suspended' && acc.accountStatus !== 'suspended') return false;
+      if (
+        (accountRoleFilter === 'student' ||
+          accountRoleFilter === 'teacher' ||
+          accountRoleFilter === 'it') &&
+        acc.role !== accountRoleFilter
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return `${acc.name} ${acc.email} ${acc.universityId} ${acc.matricNumber ?? ''} ${acc.phone ?? ''} ${acc.department} ${acc.role}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [allAccounts, accountRoleFilter, accountSearch]);
+
   const navItems: Array<{
     id: ITView;
     label: string;
@@ -154,6 +290,7 @@ export const ITPortal: React.FC = () => {
     { id: 'fraud', label: 'Fraud Queue', icon: ShieldAlert, count: pendingFraudCount },
     { id: 'rebind', label: 'Re-Bind Approvals', icon: Smartphone, count: pendingRebindCount },
     { id: 'enrollments', label: 'Enrollments', icon: Users },
+    { id: 'accounts', label: 'Accounts', icon: ShieldCheck, count: accountsDir?.total ?? allAccounts.length },
     { id: 'audit', label: 'Audit Log', icon: ClipboardList },
     { id: 'health', label: 'System Health', icon: Activity },
     { id: 'settings', label: 'Policy Settings', icon: Settings2 },
@@ -169,6 +306,111 @@ export const ITPortal: React.FC = () => {
       }
     };
     reader.readAsText(file);
+  };
+
+  const openStudentReview = async (studentId: string) => {
+    setReviewStudentId(studentId);
+    setReviewData(null);
+    setReviewError('');
+    setConfirmDelete(false);
+    setReviewLoading(true);
+    try {
+      const data = await api.getStudentReview(studentId);
+      setReviewData(data);
+    } catch (err) {
+      setReviewError(
+        err instanceof Error ? err.message : 'Unable to load student details.'
+      );
+    } finally {
+      setReviewLoading(false);
+    }
+  };
+
+  const closeStudentReview = () => {
+    if (deleteBusy) return;
+    setReviewStudentId(null);
+    setReviewData(null);
+    setReviewError('');
+    setConfirmDelete(false);
+  };
+
+  const handleConfirmDeleteStudent = async (studentId: string) => {
+    setDeleteBusy(true);
+    setReviewError('');
+    const res = await deleteStudentAccount(studentId);
+    setDeleteBusy(false);
+    if (!res.ok) {
+      setReviewError(res.error ?? 'Failed to delete student.');
+      return;
+    }
+    setReviewStudentId(null);
+    setReviewData(null);
+    setConfirmDelete(false);
+  };
+
+  const handleOpenDashboardByEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const target = impersonateEmail.trim();
+    if (!target) {
+      setImpersonateError('Enter a student email or matriculation number.');
+      return;
+    }
+    setImpersonateBusy(true);
+    setImpersonateError('');
+    const res = await openStudentDashboardAsIT(target);
+    setImpersonateBusy(false);
+    if (!res.ok) {
+      setImpersonateError(res.error ?? 'Student account not found.');
+    }
+  };
+
+  const handleCreateITStaff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!itStaffName.trim() || !itStaffEmail.trim() || itStaffPass.length < 8) {
+      setItStaffError('Enter a name, valid email, and password (min 8 characters).');
+      return;
+    }
+    setItStaffBusy(true);
+    setItStaffError('');
+    const res = await createITUser({
+      name: itStaffName.trim(),
+      email: itStaffEmail.trim(),
+      universityId: itStaffId.trim() || undefined,
+      department: itStaffDept.trim() || 'Information Security',
+      password: itStaffPass,
+    });
+    setItStaffBusy(false);
+    if (!res.ok) {
+      setItStaffError(res.error ?? 'Unable to create IT account.');
+      return;
+    }
+    setItStaffName('');
+    setItStaffEmail('');
+    setItStaffId('');
+    setItStaffPass('');
+    void loadAccountsDirectory();
+  };
+
+  const handleToggleSuspend = async (acc: AllAccountSummary) => {
+    setActionBusyId(acc.id);
+    const nextStatus = acc.accountStatus === 'suspended' ? 'active' : 'suspended';
+    await setAccountStatus(acc.id, nextStatus);
+    await loadAccountsDirectory();
+    setActionBusyId(null);
+  };
+
+  const handleConfirmDeleteAny = async () => {
+    if (!deleteTarget) return;
+    setDeleteTargetBusy(true);
+    setDeleteTargetError('');
+    const res = await deleteAnyAccount(deleteTarget.id);
+    setDeleteTargetBusy(false);
+    if (!res.ok) {
+      setDeleteTargetError(res.error ?? 'Failed to delete account.');
+      return;
+    }
+    setDeleteTarget(null);
+    await loadAccountsDirectory();
   };
 
   const serviceRows = useMemo(() => {
@@ -198,6 +440,41 @@ export const ITPortal: React.FC = () => {
         menuLabel="Open IT navigation"
         showMenuBelow="lg"
       />
+
+      {(auth.impersonatedBy || canReturnToIT) && (
+        <div
+          className="border-b px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+          style={{
+            backgroundColor: 'var(--accent-soft)',
+            borderColor: 'var(--accent)',
+            color: 'var(--text-primary)',
+          }}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <ShieldCheck className="w-4 h-4 shrink-0" style={{ color: 'var(--accent-text)' }} />
+            <span className="truncate">
+              <strong className="font-semibold">IT Support View</strong> · Viewing{' '}
+              {auth.name} ({auth.email})
+              {auth.impersonatedBy ? ` as ${auth.impersonatedBy.email}` : ''}
+            </span>
+          </div>
+          {canReturnToIT && (
+            <button
+              type="button"
+              onClick={() => void exitITSupportView()}
+              className="h-8 px-3 rounded-lg text-xs font-semibold border cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-strong)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Return to IT Console
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="flex-1 flex flex-col lg:flex-row">
         {/* Desktop Sidebar */}
@@ -650,8 +927,8 @@ export const ITPortal: React.FC = () => {
                     Enrollment management
                   </h1>
                   <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                    Search students, inspect consent records, reset biometric
-                    vectors, or bulk import a roster via CSV.
+                    Review student credentials, open a student dashboard by email,
+                    reset biometric vectors, or permanently remove an account.
                   </p>
                 </div>
 
@@ -664,6 +941,64 @@ export const ITPortal: React.FC = () => {
                   Bulk import CSV
                 </button>
               </div>
+
+              {/* Access Student Dashboard by Email */}
+              <form
+                onSubmit={handleOpenDashboardByEmail}
+                className="vr-surface rounded-2xl p-4 sm:p-5 space-y-3"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+                  <div className="space-y-1 flex-1 min-w-0">
+                    <label
+                      htmlFor="it-impersonate-email"
+                      className="block text-xs font-semibold"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      Open student dashboard by email
+                    </label>
+                    <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                      Starts a time-limited, audited IT support session using your IT login.
+                    </p>
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2 sm:w-[420px] shrink-0">
+                    <input
+                      id="it-impersonate-email"
+                      type="text"
+                      value={impersonateEmail}
+                      onChange={(e) => {
+                        setImpersonateEmail(e.target.value);
+                        if (impersonateError) setImpersonateError('');
+                      }}
+                      placeholder="student@university.edu or matric #"
+                      className="flex-1 h-10 px-3.5 rounded-xl text-sm border"
+                      style={{
+                        backgroundColor: 'var(--bg-surface-alt)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                    <button
+                      type="submit"
+                      disabled={impersonateBusy}
+                      className="h-10 px-4 rounded-xl text-xs font-semibold border cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-60"
+                      style={{
+                        backgroundColor: 'var(--accent-soft)',
+                        borderColor: 'var(--accent)',
+                        color: 'var(--accent-text)',
+                      }}
+                    >
+                      <LogIn className="w-3.5 h-3.5" />
+                      {impersonateBusy ? 'Opening…' : 'Open dashboard'}
+                    </button>
+                  </div>
+                </div>
+                {impersonateError && (
+                  <p className="text-xs flex items-center gap-1.5 font-medium" style={{ color: 'var(--status-err)' }}>
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    {impersonateError}
+                  </p>
+                )}
+              </form>
 
               <div className="relative max-w-sm">
                 <Search
@@ -737,7 +1072,20 @@ export const ITPortal: React.FC = () => {
                       </div>
                     </div>
 
-                    <div className="flex gap-2 pt-1">
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => void openStudentReview(stu.id)}
+                        className="flex-1 min-h-[40px] px-3 rounded-lg text-xs font-semibold border cursor-pointer inline-flex items-center justify-center gap-1.5"
+                        style={{
+                          backgroundColor: 'var(--accent-soft)',
+                          borderColor: 'var(--accent)',
+                          color: 'var(--accent-text)',
+                        }}
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        Review
+                      </button>
                       <button
                         type="button"
                         onClick={() => resetEnrollment(stu.id)}
@@ -825,6 +1173,19 @@ export const ITPortal: React.FC = () => {
                           {stu.boundDeviceFingerprint ?? 'Unbound'}
                         </td>
                         <td className="px-5 py-3.5 text-right space-x-2 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => void openStudentReview(stu.id)}
+                            className="h-8 px-2.5 rounded-lg text-xs font-semibold border cursor-pointer inline-flex items-center gap-1"
+                            style={{
+                              backgroundColor: 'var(--accent-soft)',
+                              borderColor: 'var(--accent)',
+                              color: 'var(--accent-text)',
+                            }}
+                          >
+                            <Eye className="w-3 h-3" />
+                            Review
+                          </button>
                           <button
                             type="button"
                             onClick={() => resetEnrollment(stu.id)}
@@ -1231,6 +1592,492 @@ export const ITPortal: React.FC = () => {
             </div>
           )}
 
+          {/* 3B. ALL ACCOUNTS DIRECTORY (Students, Teachers, IT) */}
+          {view === 'accounts' && (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-end justify-between gap-4">
+                <div className="space-y-1">
+                  <h1
+                    className="font-display text-2xl sm:text-3xl font-bold tracking-tight"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    All accounts
+                  </h1>
+                  <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+                    Manage every Student, Teacher, and IT account — view their dashboard,
+                    suspend or restore login access, or permanently remove them from the database.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void loadAccountsDirectory()}
+                  disabled={accountsLoading}
+                  className="h-10 px-4 rounded-xl text-xs font-semibold border cursor-pointer inline-flex items-center gap-2 whitespace-nowrap disabled:opacity-60"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-strong)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${accountsLoading ? 'animate-spin' : ''}`} />
+                  {accountsLoading ? 'Refreshing…' : 'Refresh from DB'}
+                </button>
+              </div>
+
+              {/* Active Database Source Banner */}
+              <div
+                className="vr-surface rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border"
+                style={{
+                  borderColor:
+                    accountsDir?.source === 'mongodb'
+                      ? 'var(--status-ok)'
+                      : 'var(--status-warn)',
+                }}
+              >
+                <div className="flex items-start gap-3 min-w-0">
+                  <Database
+                    className="w-5 h-5 shrink-0 mt-0.5"
+                    style={{
+                      color:
+                        accountsDir?.source === 'mongodb'
+                          ? 'var(--status-ok)'
+                          : 'var(--status-warn)',
+                    }}
+                  />
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      {accountsDir?.source === 'mongodb'
+                        ? `Live MongoDB connected (${accountsDir.mongo.dbName}${accountsDir.mongo.latencyMs !== null ? ` · ${accountsDir.mongo.latencyMs}ms` : ''})`
+                        : accountsDir
+                        ? `Using local fallback store (${accountsDir.mongo.dbName})`
+                        : 'Checking database connection…'}
+                    </div>
+                    <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                      {accountsDir?.source === 'mongodb'
+                        ? 'Suspensions, new accounts, and permanent deletions apply directly to MongoDB.'
+                        : accountsDir?.mongo.detail ||
+                          'Loading live credential storage details from the server.'}
+                    </p>
+                  </div>
+                </div>
+                <span
+                  className="font-mono-tabular text-xs font-semibold shrink-0"
+                  style={{ color: 'var(--accent-text)' }}
+                >
+                  {accountsDir?.total ?? allAccounts.length} total
+                </span>
+              </div>
+
+              {accountsError && (
+                <p className="text-xs flex items-center gap-1.5 font-medium" style={{ color: 'var(--status-err)' }}>
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  {accountsError}
+                </p>
+              )}
+
+              {/* Role/Status Filter Bar + Search */}
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div className="flex flex-wrap gap-2">
+                  {(
+                    [
+                      { id: 'all', label: `All (${allAccounts.length})` },
+                      { id: 'student', label: `Students (${accountCounts.student})` },
+                      { id: 'teacher', label: `Teachers (${accountCounts.teacher})` },
+                      { id: 'it', label: `IT (${accountCounts.it})` },
+                      { id: 'suspended', label: `Suspended (${accountCounts.suspended})` },
+                    ] as const
+                  ).map((filter) => {
+                    const active = accountRoleFilter === filter.id;
+                    return (
+                      <button
+                        key={filter.id}
+                        type="button"
+                        onClick={() => setAccountRoleFilter(filter.id)}
+                        className="h-9 px-3 rounded-lg text-xs font-semibold border cursor-pointer whitespace-nowrap transition-colors"
+                        style={{
+                          backgroundColor: active ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                          borderColor: active ? 'var(--accent)' : 'var(--border-subtle)',
+                          color: active ? 'var(--accent-text)' : 'var(--text-secondary)',
+                        }}
+                      >
+                        {filter.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="relative md:w-72 shrink-0">
+                  <Search
+                    className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2"
+                    style={{ color: 'var(--text-muted)' }}
+                  />
+                  <input
+                    type="text"
+                    value={accountSearch}
+                    onChange={(e) => setAccountSearch(e.target.value)}
+                    placeholder="Search name, email, ID, dept..."
+                    className="w-full h-9 pl-9 pr-3 rounded-lg text-xs border"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-primary)',
+                    }}
+                  />
+                </div>
+              </div>
+
+              {/* Mobile Stacked Cards (<md) */}
+              <div className="md:hidden space-y-3">
+                {filteredAccounts.length === 0 ? (
+                  <div className="vr-surface rounded-2xl p-6 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
+                    No accounts match your filter.
+                  </div>
+                ) : (
+                  filteredAccounts.map((acc) => {
+                    const isSelf = acc.id === auth.userId;
+                    const isSuspended = acc.accountStatus === 'suspended';
+                    const isLastIT = acc.role === 'it' && accountCounts.it <= 1;
+                    const busy = actionBusyId === acc.id;
+                    return (
+                      <article key={acc.id} className="vr-surface rounded-2xl p-4 space-y-3">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <h3 className="font-display text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                              {acc.name}
+                              {isSelf && (
+                                <span className="ml-1.5 font-mono-tabular text-[11px]" style={{ color: 'var(--accent-text)' }}>
+                                  (you)
+                                </span>
+                              )}
+                            </h3>
+                            <p className="font-mono-tabular text-xs break-all" style={{ color: 'var(--text-muted)' }}>
+                              {acc.email}
+                            </p>
+                          </div>
+                          <span
+                            className="text-[11px] font-mono-tabular font-semibold uppercase shrink-0"
+                            style={{
+                              color: isSuspended
+                                ? 'var(--status-err)'
+                                : acc.role === 'it'
+                                ? 'var(--accent-text)'
+                                : 'var(--status-ok)',
+                            }}
+                          >
+                            {isSuspended ? 'suspended' : acc.role}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-mono-tabular" style={{ color: 'var(--text-secondary)' }}>
+                          <span>{acc.matricNumber ?? acc.universityId}</span>
+                          <span>·</span>
+                          <span>{acc.department}</span>
+                          <span>·</span>
+                          <span style={{ color: acc.authMethod === 'unconfigured' ? 'var(--status-warn)' : 'var(--text-muted)' }}>
+                            {acc.authMethod === 'env_override'
+                              ? 'env secret'
+                              : acc.authMethod === 'scrypt_hash'
+                              ? 'scrypt hash'
+                              : 'no password'}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          <button
+                            type="button"
+                            disabled={isSelf || busy}
+                            onClick={() => void openAccountDashboardAsIT(acc.id)}
+                            className="flex-1 min-h-[38px] px-2.5 rounded-lg text-xs font-semibold border cursor-pointer inline-flex items-center justify-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
+                            style={{
+                              backgroundColor: 'var(--accent-soft)',
+                              borderColor: 'var(--accent)',
+                              color: 'var(--accent-text)',
+                            }}
+                          >
+                            <LogIn className="w-3.5 h-3.5" />
+                            View
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSelf || busy}
+                            onClick={() => void handleToggleSuspend(acc)}
+                            className="flex-1 min-h-[38px] px-2.5 rounded-lg text-xs font-medium border cursor-pointer inline-flex items-center justify-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
+                            style={{
+                              borderColor: isSuspended ? 'var(--status-ok)' : 'var(--status-warn)',
+                              color: isSuspended ? 'var(--status-ok)' : 'var(--status-warn)',
+                            }}
+                          >
+                            <Ban className="w-3.5 h-3.5" />
+                            {isSuspended ? 'Restore' : 'Suspend'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSelf || isLastIT || busy}
+                            onClick={() => {
+                              setDeleteTarget(acc);
+                              setDeleteTargetError('');
+                            }}
+                            className="min-h-[38px] px-3 rounded-lg text-xs font-medium border cursor-pointer inline-flex items-center justify-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
+                            style={{
+                              borderColor: 'var(--status-err)',
+                              color: 'var(--status-err)',
+                            }}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Delete
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Tablet & Desktop Table (md+) */}
+              <div className="hidden md:block vr-surface rounded-2xl overflow-x-auto">
+                <table className="w-full text-sm border-collapse min-w-[780px]">
+                  <thead>
+                    <tr
+                      className="border-b text-xs text-left"
+                      style={{
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      <th className="px-5 py-3 font-medium">Account</th>
+                      <th className="px-4 py-3 font-medium">Role</th>
+                      <th className="px-4 py-3 font-medium">Status</th>
+                      <th className="px-4 py-3 font-medium">Credential</th>
+                      <th className="px-5 py-3 font-medium text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                    {filteredAccounts.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="px-5 py-8 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
+                          No accounts match your filter.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredAccounts.map((acc) => {
+                        const isSelf = acc.id === auth.userId;
+                        const isSuspended = acc.accountStatus === 'suspended';
+                        const isLastIT = acc.role === 'it' && accountCounts.it <= 1;
+                        const busy = actionBusyId === acc.id;
+                        return (
+                          <tr key={acc.id} style={{ borderColor: 'var(--border-subtle)' }}>
+                            <td className="px-5 py-3.5">
+                              <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                                {acc.name}
+                                {isSelf && (
+                                  <span className="ml-2 font-mono-tabular text-[11px]" style={{ color: 'var(--accent-text)' }}>
+                                    (you)
+                                  </span>
+                                )}
+                              </div>
+                              <div className="font-mono-tabular text-xs" style={{ color: 'var(--text-muted)' }}>
+                                {acc.email} · {acc.matricNumber ?? acc.universityId} · {acc.department}
+                              </div>
+                            </td>
+                            <td className="px-4 py-3.5 font-mono-tabular text-xs font-semibold uppercase" style={{ color: acc.role === 'it' ? 'var(--accent-text)' : 'var(--text-primary)' }}>
+                              {acc.role}
+                            </td>
+                            <td
+                              className="px-4 py-3.5 font-mono-tabular text-xs font-semibold"
+                              style={{ color: isSuspended ? 'var(--status-err)' : 'var(--status-ok)' }}
+                            >
+                              {isSuspended ? 'Suspended' : 'Active'}
+                            </td>
+                            <td
+                              className="px-4 py-3.5 font-mono-tabular text-xs"
+                              style={{ color: acc.authMethod === 'unconfigured' ? 'var(--status-warn)' : 'var(--text-secondary)' }}
+                            >
+                              {acc.authMethod === 'env_override'
+                                ? 'Env secret'
+                                : acc.authMethod === 'scrypt_hash'
+                                ? 'scrypt hash'
+                                : 'Not set'}
+                            </td>
+                            <td className="px-5 py-3.5 text-right space-x-2 whitespace-nowrap">
+                              <button
+                                type="button"
+                                disabled={isSelf || busy}
+                                onClick={() => void openAccountDashboardAsIT(acc.id)}
+                                className="h-8 px-2.5 rounded-lg text-xs font-semibold border cursor-pointer inline-flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
+                                style={{
+                                  backgroundColor: 'var(--accent-soft)',
+                                  borderColor: 'var(--accent)',
+                                  color: 'var(--accent-text)',
+                                }}
+                                title={isSelf ? 'Currently signed in' : `Open ${acc.role} dashboard`}
+                              >
+                                <LogIn className="w-3 h-3" />
+                                View
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isSelf || busy}
+                                onClick={() => void handleToggleSuspend(acc)}
+                                className="h-8 px-2.5 rounded-lg text-xs font-medium border cursor-pointer inline-flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
+                                style={{
+                                  borderColor: isSuspended ? 'var(--status-ok)' : 'var(--status-warn)',
+                                  color: isSuspended ? 'var(--status-ok)' : 'var(--status-warn)',
+                                }}
+                                title={isSelf ? 'Cannot suspend your own account' : isSuspended ? 'Restore login' : 'Suspend login'}
+                              >
+                                <Ban className="w-3 h-3" />
+                                {isSuspended ? 'Reactivate' : 'Suspend'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isSelf || isLastIT || busy}
+                                onClick={() => {
+                                  setDeleteTarget(acc);
+                                  setDeleteTargetError('');
+                                }}
+                                className="h-8 px-2.5 rounded-lg text-xs font-medium border cursor-pointer inline-flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
+                                style={{
+                                  borderColor: 'var(--status-err)',
+                                  color: 'var(--status-err)',
+                                }}
+                                title={isSelf ? 'Cannot delete your own account' : isLastIT ? 'Cannot delete last IT admin' : 'Permanently delete account'}
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                Delete
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Add IT Staff Member */}
+              <form
+                onSubmit={handleCreateITStaff}
+                className="vr-surface rounded-2xl p-6 space-y-4 max-w-3xl"
+              >
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2 text-base font-display font-bold" style={{ color: 'var(--text-primary)' }}>
+                    <UserPlus className="w-4 h-4" style={{ color: 'var(--accent-text)' }} />
+                    Add IT staff member
+                  </div>
+                  <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                    New IT accounts sign in with mandatory MFA and can manage all student, teacher, and IT accounts.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label htmlFor="it-new-name" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                      Full name
+                    </label>
+                    <input
+                      id="it-new-name"
+                      type="text"
+                      value={itStaffName}
+                      onChange={(e) => setItStaffName(e.target.value)}
+                      placeholder="e.g., Jordan Patel"
+                      className="w-full h-10 px-3 rounded-xl text-sm border"
+                      style={{
+                        backgroundColor: 'var(--bg-surface-alt)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="it-new-email" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                      IT email
+                    </label>
+                    <input
+                      id="it-new-email"
+                      type="email"
+                      value={itStaffEmail}
+                      onChange={(e) => setItStaffEmail(e.target.value)}
+                      placeholder="jordan.patel@university.edu"
+                      className="w-full h-10 px-3 rounded-xl text-sm border"
+                      style={{
+                        backgroundColor: 'var(--bg-surface-alt)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="it-new-id" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                      Staff badge ID (optional)
+                    </label>
+                    <input
+                      id="it-new-id"
+                      type="text"
+                      value={itStaffId}
+                      onChange={(e) => setItStaffId(e.target.value)}
+                      placeholder="IT-209"
+                      className="w-full h-10 px-3 rounded-xl text-sm font-mono-tabular border"
+                      style={{
+                        backgroundColor: 'var(--bg-surface-alt)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="it-new-dept" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                      Department
+                    </label>
+                    <input
+                      id="it-new-dept"
+                      type="text"
+                      value={itStaffDept}
+                      onChange={(e) => setItStaffDept(e.target.value)}
+                      placeholder="Information Security"
+                      className="w-full h-10 px-3 rounded-xl text-sm border"
+                      style={{
+                        backgroundColor: 'var(--bg-surface-alt)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                  </div>
+                  <div className="space-y-1 sm:col-span-2">
+                    <label htmlFor="it-new-pass" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                      Initial password (min 8 characters)
+                    </label>
+                    <PasswordInput
+                      id="it-new-pass"
+                      value={itStaffPass}
+                      onChange={(e) => setItStaffPass(e.target.value)}
+                      placeholder="Strong password"
+                      className="w-full h-10 px-3 rounded-xl text-sm border"
+                      style={{
+                        backgroundColor: 'var(--bg-surface-alt)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                  </div>
+                </div>
+                {itStaffError && (
+                  <p className="text-xs flex items-center gap-1.5 font-medium" style={{ color: 'var(--status-err)' }}>
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    {itStaffError}
+                  </p>
+                )}
+                <button
+                  type="submit"
+                  disabled={itStaffBusy}
+                  className="vr-btn-primary h-10 px-4 rounded-xl text-xs cursor-pointer inline-flex items-center gap-2 disabled:opacity-60"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  {itStaffBusy ? 'Adding…' : 'Create IT account'}
+                </button>
+              </form>
+            </div>
+          )}
+
           {/* 6. POLICY SETTINGS */}
           {view === 'settings' && (
             <div className="space-y-6 max-w-2xl">
@@ -1325,6 +2172,29 @@ export const ITPortal: React.FC = () => {
                   Save & apply thresholds
                 </button>
               </div>
+
+              <div className="vr-surface rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    Manage all accounts
+                  </p>
+                  <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                    View, suspend, inspect dashboards, or delete any Student, Teacher, or IT account ({accountsDir?.total ?? allAccounts.length} total).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setView('accounts')}
+                  className="h-9 px-4 rounded-xl text-xs font-semibold border cursor-pointer whitespace-nowrap shrink-0"
+                  style={{
+                    backgroundColor: 'var(--accent-soft)',
+                    borderColor: 'var(--accent)',
+                    color: 'var(--accent-text)',
+                  }}
+                >
+                  Open Accounts
+                </button>
+              </div>
             </div>
           )}
         </main>
@@ -1417,6 +2287,336 @@ export const ITPortal: React.FC = () => {
             >
               Import {parsedImportRows.filter((r) => r.valid).length} valid record(s)
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* STUDENT REVIEW & PERMANENT DELETE MODAL */}
+      {reviewStudentId && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="vr-surface rounded-t-2xl sm:rounded-2xl max-w-xl w-full max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-safe space-y-5">
+            <div className="sm:hidden w-10 h-1 rounded-full mx-auto -mt-1" style={{ backgroundColor: 'var(--border-strong)' }} />
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-0.5 min-w-0">
+                <h3
+                  className="font-display text-lg font-bold truncate"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  {reviewData?.student.name ?? 'Student record review'}
+                </h3>
+                <p className="font-mono-tabular text-xs" style={{ color: 'var(--text-muted)' }}>
+                  {reviewData
+                    ? `${reviewData.student.matricNumber ?? reviewData.student.universityId} · ${reviewData.student.department}`
+                    : 'Loading account & credentials…'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeStudentReview}
+                className="h-9 w-9 rounded-lg inline-flex items-center justify-center cursor-pointer shrink-0"
+                style={{ color: 'var(--text-secondary)' }}
+                aria-label="Close review modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {reviewLoading ? (
+              <div className="py-10 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
+                Loading student credentials and records…
+              </div>
+            ) : reviewData ? (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div className="vr-surface-alt rounded-xl p-3.5 space-y-1">
+                    <div style={{ color: 'var(--text-muted)' }}>Email</div>
+                    <div className="font-mono-tabular break-all" style={{ color: 'var(--text-primary)' }}>
+                      {reviewData.student.email}
+                    </div>
+                  </div>
+                  <div className="vr-surface-alt rounded-xl p-3.5 space-y-1">
+                    <div style={{ color: 'var(--text-muted)' }}>Phone</div>
+                    <div className="font-mono-tabular" style={{ color: 'var(--text-primary)' }}>
+                      {reviewData.student.phone ?? '—'}
+                    </div>
+                  </div>
+                  <div className="vr-surface-alt rounded-xl p-3.5 space-y-1">
+                    <div style={{ color: 'var(--text-muted)' }}>Level & Matric #</div>
+                    <div className="font-mono-tabular" style={{ color: 'var(--text-primary)' }}>
+                      {reviewData.student.level ?? '—'} · {reviewData.student.matricNumber ?? reviewData.student.universityId}
+                    </div>
+                  </div>
+                  <div className="vr-surface-alt rounded-xl p-3.5 space-y-1">
+                    <div style={{ color: 'var(--text-muted)' }}>OTP Verification</div>
+                    <div className="font-mono-tabular" style={{ color: reviewData.student.verifiedVia ? 'var(--status-ok)' : 'var(--text-secondary)' }}>
+                      {reviewData.student.verifiedVia
+                        ? `Verified (${reviewData.student.verifiedVia})`
+                        : 'Seed / admin roster'}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Safe Credentials Summary (never exposes raw hashes or vectors) */}
+                <div className="vr-surface-alt rounded-xl p-4 space-y-2.5 text-xs">
+                  <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    Stored credentials & security state
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono-tabular">
+                    <div className="flex justify-between gap-2">
+                      <span style={{ color: 'var(--text-muted)' }}>Password hash</span>
+                      <span style={{ color: reviewData.hasPasswordCredential ? 'var(--status-ok)' : 'var(--status-warn)' }}>
+                        {reviewData.hasPasswordCredential ? 'Present (scrypt)' : 'None'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span style={{ color: 'var(--text-muted)' }}>Face vector</span>
+                      <span style={{ color: reviewData.hasEncryptedEmbedding ? 'var(--status-ok)' : 'var(--status-warn)' }}>
+                        {reviewData.hasEncryptedEmbedding ? 'Encrypted (AES)' : reviewData.student.embeddingStatus}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span style={{ color: 'var(--text-muted)' }}>Consent ID</span>
+                      <span className="truncate" style={{ color: 'var(--text-primary)' }}>
+                        {reviewData.student.consentRecordId ?? '—'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span style={{ color: 'var(--text-muted)' }}>Bound device</span>
+                      <span className="truncate" style={{ color: 'var(--text-primary)' }}>
+                        {reviewData.student.boundDeviceFingerprint ?? 'Unbound'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Linked Database Record Counts */}
+                <div className="grid grid-cols-4 gap-2 text-center font-mono-tabular text-xs">
+                  {[
+                    { label: 'Courses', value: reviewData.stats.enrolledCoursesCount },
+                    { label: 'Logs', value: reviewData.stats.attendanceCount },
+                    { label: 'Flags', value: reviewData.stats.fraudFlagCount },
+                    { label: 'Re-binds', value: reviewData.stats.rebindCount },
+                  ].map((s) => (
+                    <div key={s.label} className="vr-surface-alt rounded-xl py-2.5 px-1">
+                      <div className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
+                        {s.value}
+                      </div>
+                      <div className="font-sans text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        {s.label}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {reviewData.enrolledCourses.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                      Enrolled courses
+                    </div>
+                    <div className="space-y-1.5 max-h-32 overflow-y-auto">
+                      {reviewData.enrolledCourses.map((c) => (
+                        <div
+                          key={c.id}
+                          className="vr-surface-alt rounded-lg px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <span className="truncate" style={{ color: 'var(--text-primary)' }}>
+                            <span className="font-mono-tabular font-semibold">{c.courseCode}</span> · {c.title}
+                          </span>
+                          <span className="font-mono-tabular shrink-0" style={{ color: 'var(--text-muted)' }}>
+                            {c.status}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {reviewError && (
+                  <p className="text-xs flex items-center gap-1.5 font-medium" style={{ color: 'var(--status-err)' }}>
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    {reviewError}
+                  </p>
+                )}
+
+                {/* Actions */}
+                <div className="space-y-3 pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const email = reviewData.student.email;
+                        closeStudentReview();
+                        void openStudentDashboardAsIT(email);
+                      }}
+                      className="vr-btn-primary flex-1 min-h-[40px] px-4 rounded-xl text-xs cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                    >
+                      <LogIn className="w-3.5 h-3.5" />
+                      Open student dashboard
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void resetEnrollment(reviewData.student.id)}
+                      className="min-h-[40px] px-3.5 rounded-xl text-xs font-medium border cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                      style={{
+                        borderColor: 'var(--border-strong)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      Reset bio
+                    </button>
+                    {reviewData.student.embeddingStatus !== 'deleted' && (
+                      <button
+                        type="button"
+                        onClick={() => void requestDataDeletion(reviewData.student.id)}
+                        className="min-h-[40px] px-3.5 rounded-xl text-xs font-medium border cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                        style={{
+                          borderColor: 'var(--status-warn)',
+                          color: 'var(--status-warn)',
+                        }}
+                      >
+                        Purge bio
+                      </button>
+                    )}
+                  </div>
+
+                  {!confirmDelete ? (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDelete(true)}
+                      className="w-full min-h-[40px] px-4 rounded-xl text-xs font-semibold border cursor-pointer inline-flex items-center justify-center gap-1.5"
+                      style={{
+                        borderColor: 'var(--status-err)',
+                        color: 'var(--status-err)',
+                      }}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Delete student & all credentials from database
+                    </button>
+                  ) : (
+                    <div
+                      className="rounded-xl p-3.5 border space-y-3"
+                      style={{
+                        backgroundColor: 'var(--status-err-soft)',
+                        borderColor: 'var(--status-err)',
+                      }}
+                    >
+                      <p className="text-xs leading-relaxed font-medium" style={{ color: 'var(--text-primary)' }}>
+                        Permanently delete <span className="font-bold">{reviewData.student.name}</span>,
+                        their login credentials, biometric vector, attendance history, fraud flags,
+                        re-bind requests, and course enrollments? This cannot be undone.
+                      </p>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          disabled={deleteBusy}
+                          onClick={() => setConfirmDelete(false)}
+                          className="flex-1 h-9 px-3 rounded-lg text-xs font-medium border cursor-pointer disabled:opacity-50"
+                          style={{
+                            backgroundColor: 'var(--bg-surface)',
+                            borderColor: 'var(--border-subtle)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={deleteBusy}
+                          onClick={() => void handleConfirmDeleteStudent(reviewData.student.id)}
+                          className="flex-1 h-9 px-3 rounded-lg text-xs font-semibold cursor-pointer text-white disabled:opacity-50"
+                          style={{ backgroundColor: 'var(--status-err)' }}
+                        >
+                          {deleteBusy ? 'Deleting…' : 'Confirm permanent delete'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </>
+            ) : (
+              <p className="text-sm" style={{ color: 'var(--status-err)' }}>
+                {reviewError || 'Unable to load student details.'}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* PERMANENT DELETE CONFIRMATION MODAL (ALL ROLES) */}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="vr-surface rounded-t-2xl sm:rounded-2xl max-w-md w-full p-5 sm:p-6 pb-safe space-y-4">
+            <div className="sm:hidden w-10 h-1 rounded-full mx-auto -mt-1" style={{ backgroundColor: 'var(--border-strong)' }} />
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-0.5 min-w-0">
+                <h3 className="font-display text-lg font-bold" style={{ color: 'var(--text-primary)' }}>
+                  Permanently delete account?
+                </h3>
+                <p className="font-mono-tabular text-xs break-all" style={{ color: 'var(--text-muted)' }}>
+                  {deleteTarget.role.toUpperCase()} · {deleteTarget.email}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={deleteTargetBusy}
+                onClick={() => setDeleteTarget(null)}
+                className="h-9 w-9 rounded-lg inline-flex items-center justify-center cursor-pointer shrink-0 disabled:opacity-50"
+                style={{ color: 'var(--text-secondary)' }}
+                aria-label="Close delete confirmation"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+              This permanently removes <strong style={{ color: 'var(--text-primary)' }}>{deleteTarget.name}</strong> and
+              their login credentials from the database
+              {deleteTarget.role === 'student'
+                ? ', along with their biometric vector, attendance records, fraud flags, re-bind requests, and course enrollments'
+                : ''}
+              . Any active sessions will be revoked immediately. This cannot be undone.
+            </p>
+
+            {deleteTargetError && (
+              <p className="text-xs flex items-center gap-1.5 font-medium" style={{ color: 'var(--status-err)' }}>
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                {deleteTargetError}
+              </p>
+            )}
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                disabled={deleteTargetBusy}
+                onClick={() => setDeleteTarget(null)}
+                className="flex-1 h-10 px-4 rounded-xl text-xs font-medium border cursor-pointer disabled:opacity-50"
+                style={{
+                  backgroundColor: 'var(--bg-surface-alt)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleteTargetBusy}
+                onClick={() => void handleConfirmDeleteAny()}
+                className="flex-1 h-10 px-4 rounded-xl text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+                style={{ backgroundColor: 'var(--status-err)' }}
+              >
+                {deleteTargetBusy ? 'Deleting…' : 'Delete permanently'}
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -40,6 +40,9 @@ export interface ServerUser {
   previousDeviceId: string | null;
   accessibilityFallback: boolean;
   assignedCourseCodes?: string[];
+  accountStatus?: 'active' | 'suspended';
+  suspendedAt?: string | null;
+  suspendedReason?: string | null;
 }
 
 export interface ServerSession {
@@ -900,6 +903,18 @@ class VeriRollServerStore {
     return Boolean(process.env.IT_ADMIN_PASSWORD?.trim());
   }
 
+  public isITRegisterCodeConfigured(): boolean {
+    return Boolean(process.env.IT_REGISTER_CODE?.trim());
+  }
+
+  public verifyITRegisterCode(candidate: string): boolean {
+    const code = process.env.IT_REGISTER_CODE?.trim();
+    if (!code || !candidate) return false;
+    const a = crypto.createHash('sha256').update(candidate.trim()).digest();
+    const b = crypto.createHash('sha256').update(code).digest();
+    return crypto.timingSafeEqual(a, b);
+  }
+
   public verifyITPassword(candidate: string): boolean {
     const envPass = process.env.IT_ADMIN_PASSWORD?.trim();
     if (envPass) {
@@ -912,15 +927,32 @@ class VeriRollServerStore {
     return verifyPassword(candidate, this.data.itAdminClaimedHash);
   }
 
-  public claimITPassword(password: string): boolean {
+  public claimITPassword(password: string, profile?: { name?: string; email?: string }): boolean {
     if (this.isITPasswordConfigured()) return false;
-    this.data.itAdminClaimedHash = hashPassword(password);
+    const hashed = hashPassword(password);
+    this.data.itAdminClaimedHash = hashed;
+    const itUser = this.data.users.find((u) => u.id === 'u-it-1' || u.role === 'it');
+    if (itUser) {
+      itUser.passwordHash = hashed;
+      if (profile?.name?.trim()) {
+        itUser.name = profile.name.trim().slice(0, 100);
+      }
+      if (profile?.email?.trim()) {
+        const lower = profile.email.trim().toLowerCase();
+        const takenByOther = this.data.users.some(
+          (u) => u.id !== itUser.id && u.email.toLowerCase() === lower
+        );
+        if (!takenByOther) {
+          itUser.email = lower;
+        }
+      }
+    }
     this.appendAudit(
       'system',
       'Bootstrap Guard',
       'auth',
-      'IT admin password claimed',
-      'First-run IT credential hashed with scrypt and bootstrap route permanently locked.'
+      'IT admin account claimed',
+      `First-run IT credential (${itUser?.email ?? 'primary'}) hashed with scrypt and bootstrap route permanently locked.`
     );
     this.scheduleSave();
     return true;
@@ -1110,6 +1142,9 @@ class VeriRollServerStore {
       previousDeviceId: u.previousDeviceId,
       accessibilityFallback: u.accessibilityFallback,
       assignedCourseCodes: u.assignedCourseCodes,
+      accountStatus: u.accountStatus ?? 'active',
+      suspendedAt: u.suspendedAt ?? null,
+      suspendedReason: u.suspendedReason ?? null,
     };
   }
 }

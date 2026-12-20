@@ -4,6 +4,7 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import {
@@ -75,12 +76,44 @@ interface VeriRollContextValue {
   qrSecondsLeft: number;
   itSetupRequired: boolean;
   itUsingEnvOverride: boolean;
+  itRegisterCodeConfigured: boolean;
+  canReturnToIT: boolean;
   chainStatus: AuditChainStatus | null;
   adminHealth: AdminHealthResponse | null;
   toggleTheme: () => void;
   refreshAuthStatus: () => Promise<void>;
   refreshBootstrap: () => Promise<void>;
-  setupITAdmin: (password: string, confirmPassword: string) => Promise<ActionResult>;
+  setupITAdmin: (
+    password: string,
+    confirmPassword: string,
+    name?: string,
+    email?: string
+  ) => Promise<ActionResult & { email?: string }>;
+  registerITStaff: (payload: {
+    name: string;
+    email: string;
+    department: string;
+    password: string;
+    confirmPassword: string;
+    inviteCode: string;
+  }) => Promise<ActionResult>;
+  createITUser: (payload: {
+    name: string;
+    email: string;
+    universityId?: string;
+    department: string;
+    password: string;
+  }) => Promise<ActionResult>;
+  deleteStudentAccount: (userId: string) => Promise<ActionResult>;
+  deleteAnyAccount: (userId: string) => Promise<ActionResult>;
+  setAccountStatus: (
+    userId: string,
+    status: 'active' | 'suspended',
+    reason?: string
+  ) => Promise<ActionResult>;
+  openStudentDashboardAsIT: (identifier: string) => Promise<ActionResult>;
+  openAccountDashboardAsIT: (target: string) => Promise<ActionResult>;
+  exitITSupportView: () => Promise<void>;
   loginStudent: (
     identifier: string,
     password: string,
@@ -163,6 +196,9 @@ export const VeriRollProvider: React.FC<{ children: React.ReactNode }> = ({
   const [nowTick, setNowTick] = useState<number>(Date.now());
   const [itSetupRequired, setItSetupRequired] = useState(false);
   const [itUsingEnvOverride, setItUsingEnvOverride] = useState(false);
+  const [itRegisterCodeConfigured, setItRegisterCodeConfigured] = useState(false);
+  const savedITTokenRef = useRef<string | null>(null);
+  const [canReturnToIT, setCanReturnToIT] = useState(false);
   const [chainStatus, setChainStatus] = useState<AuditChainStatus | null>(null);
   const [adminHealth, setAdminHealth] = useState<AdminHealthResponse | null>(null);
 
@@ -208,6 +244,7 @@ export const VeriRollProvider: React.FC<{ children: React.ReactNode }> = ({
       const status = await api.getAuthStatus();
       setItSetupRequired(status.itSetupRequired);
       setItUsingEnvOverride(status.itUsingEnvOverride);
+      setItRegisterCodeConfigured(status.itRegisterCodeConfigured);
       setState((prev) => ({ ...prev, itLockout: status.itLockout }));
     } catch {
       // Leave current UI state if momentarily unreachable
@@ -318,18 +355,195 @@ export const VeriRollProvider: React.FC<{ children: React.ReactNode }> = ({
 
   // --- Auth Flows ---
   const setupITAdmin = useCallback(
-    async (password: string, confirmPassword: string): Promise<ActionResult> => {
+    async (
+      password: string,
+      confirmPassword: string,
+      name?: string,
+      email?: string
+    ): Promise<ActionResult & { email?: string }> => {
       try {
-        await api.setupITAdmin(password, confirmPassword);
+        const res = await api.setupITAdmin(password, confirmPassword, name, email);
         setItSetupRequired(false);
-        pushToast('IT admin password set', 'Sign in with your new password and MFA.', 'ok');
-        return { ok: true };
+        pushToast('IT admin account ready', 'Sign in with your email, password, and MFA.', 'ok');
+        return { ok: true, email: res.email };
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : 'Setup failed.' };
       }
     },
     [pushToast]
   );
+
+  const registerITStaff = useCallback(
+    async (payload: {
+      name: string;
+      email: string;
+      department: string;
+      password: string;
+      confirmPassword: string;
+      inviteCode: string;
+    }): Promise<ActionResult> => {
+      try {
+        await api.registerITStaff(payload);
+        pushToast('IT staff account created', 'Sign in with your email, password, and MFA.', 'ok');
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'Registration failed.' };
+      }
+    },
+    [pushToast]
+  );
+
+  const createITUser = useCallback(
+    async (payload: {
+      name: string;
+      email: string;
+      universityId?: string;
+      department: string;
+      password: string;
+    }): Promise<ActionResult> => {
+      try {
+        await api.createITUser(payload);
+        await refreshBootstrap();
+        pushToast('IT personnel added', `${payload.email} can now sign in with MFA.`, 'ok');
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to add IT staff.';
+        pushToast('Could not add IT staff', msg, 'err');
+        return { ok: false, error: msg };
+      }
+    },
+    [refreshBootstrap, pushToast]
+  );
+
+  const deleteStudentAccount = useCallback(
+    async (userId: string): Promise<ActionResult> => {
+      try {
+        const res = await api.deleteStudentAccount(userId);
+        await refreshBootstrap();
+        await refreshAdminHealth();
+        pushToast('Student deleted', `${res.deletedEmail} and all credentials removed from database.`, 'neutral');
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Deletion failed.';
+        pushToast('Could not delete student', msg, 'err');
+        return { ok: false, error: msg };
+      }
+    },
+    [refreshBootstrap, refreshAdminHealth, pushToast]
+  );
+
+  const deleteAnyAccount = useCallback(
+    async (userId: string): Promise<ActionResult> => {
+      try {
+        const res = await api.deleteAccount(userId);
+        await refreshBootstrap();
+        await refreshAdminHealth();
+        pushToast(
+          `${res.deletedRole.toUpperCase()} account deleted`,
+          `${res.deletedEmail} and login credentials removed from database.`,
+          'neutral'
+        );
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Deletion failed.';
+        pushToast('Could not delete account', msg, 'err');
+        return { ok: false, error: msg };
+      }
+    },
+    [refreshBootstrap, refreshAdminHealth, pushToast]
+  );
+
+  const setAccountStatus = useCallback(
+    async (
+      userId: string,
+      status: 'active' | 'suspended',
+      reason?: string
+    ): Promise<ActionResult> => {
+      try {
+        const res = await api.setAccountStatus(userId, status, reason);
+        await refreshBootstrap();
+        pushToast(
+          status === 'suspended' ? 'Account suspended' : 'Account reactivated',
+          `${res.user.name} (${res.user.email}) ${status === 'suspended' ? 'cannot sign in now' : 'can sign in again'}.`,
+          status === 'suspended' ? 'warn' : 'ok'
+        );
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Status update failed.';
+        pushToast('Could not update status', msg, 'err');
+        return { ok: false, error: msg };
+      }
+    },
+    [refreshBootstrap, pushToast]
+  );
+
+  const openAccountDashboardAsIT = useCallback(
+    async (target: string): Promise<ActionResult> => {
+      const currentToken = getAuthToken();
+      if (!currentToken) return { ok: false, error: 'IT session required.' };
+      try {
+        const res = await api.impersonateAccount(target);
+        savedITTokenRef.current = currentToken;
+        setCanReturnToIT(true);
+        setAuthToken(res.token);
+        setState((prev) => ({ ...prev, pendingRebindRedirect: false }));
+        await refreshBootstrap();
+        pushToast(
+          'IT support view active',
+          `Viewing ${res.user.name} (${res.user.role} · ${res.user.email}).`,
+          'neutral'
+        );
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to open dashboard.';
+        pushToast('Cannot open dashboard', msg, 'err');
+        return { ok: false, error: msg };
+      }
+    },
+    [refreshBootstrap, pushToast]
+  );
+
+  const openStudentDashboardAsIT = useCallback(
+    async (identifier: string): Promise<ActionResult> => {
+      const currentToken = getAuthToken();
+      if (!currentToken) return { ok: false, error: 'IT session required.' };
+      try {
+        const res = await api.impersonateStudent(identifier);
+        savedITTokenRef.current = currentToken;
+        setCanReturnToIT(true);
+        setAuthToken(res.token);
+        setState((prev) => ({ ...prev, pendingRebindRedirect: false }));
+        await refreshBootstrap();
+        pushToast('IT support view active', `Viewing ${res.user.name} (${res.user.email}).`, 'neutral');
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'Unable to open student dashboard.' };
+      }
+    },
+    [refreshBootstrap, pushToast]
+  );
+
+  const exitITSupportView = useCallback(async () => {
+    const itToken = savedITTokenRef.current;
+    try {
+      if (getAuthToken()) {
+        await api.logout();
+      }
+    } catch {
+      // Proceed restoring IT session
+    }
+    savedITTokenRef.current = null;
+    setCanReturnToIT(false);
+    if (itToken) {
+      setAuthToken(itToken);
+      await refreshBootstrap();
+      await refreshAdminHealth();
+      pushToast('Returned to IT Console', 'Temporary student view token revoked.', 'ok');
+    } else {
+      setAuthToken(null);
+      setState((prev) => emptyState(prev.theme));
+    }
+  }, [refreshBootstrap, refreshAdminHealth, pushToast]);
 
   const finalizeAuth = useCallback(
     async (token: string, redirectToRebind = false, roleHint?: string) => {
@@ -516,6 +730,8 @@ export const VeriRollProvider: React.FC<{ children: React.ReactNode }> = ({
     } catch {
       // Clear local session regardless
     }
+    savedITTokenRef.current = null;
+    setCanReturnToIT(false);
     setAuthToken(null);
     setQrToken(null);
     setChainStatus(null);
@@ -772,12 +988,22 @@ export const VeriRollProvider: React.FC<{ children: React.ReactNode }> = ({
     qrSecondsLeft,
     itSetupRequired,
     itUsingEnvOverride,
+    itRegisterCodeConfigured,
+    canReturnToIT,
     chainStatus,
     adminHealth,
     toggleTheme,
     refreshAuthStatus,
     refreshBootstrap,
     setupITAdmin,
+    registerITStaff,
+    createITUser,
+    deleteStudentAccount,
+    deleteAnyAccount,
+    setAccountStatus,
+    openStudentDashboardAsIT,
+    openAccountDashboardAsIT,
+    exitITSupportView,
     loginStudent,
     startStudentRegistration,
     resendStudentRegistrationOTP,

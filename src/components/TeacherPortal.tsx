@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   Ban,
   CalendarClock,
   CheckCircle2,
@@ -10,6 +11,7 @@ import {
   QrCode,
   Search,
   ShieldAlert,
+  ShieldCheck,
   Square,
   Users,
   X,
@@ -43,6 +45,8 @@ export const TeacherPortal: React.FC = () => {
     state,
     qrToken,
     qrSecondsLeft,
+    canReturnToIT,
+    exitITSupportView,
     startSession,
     endSession,
     cancelSession,
@@ -224,6 +228,41 @@ export const TeacherPortal: React.FC = () => {
         menuLabel="Open Teacher navigation"
         showMenuBelow="lg"
       />
+
+      {(auth.impersonatedBy || canReturnToIT) && (
+        <div
+          className="border-b px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+          style={{
+            backgroundColor: 'var(--accent-soft)',
+            borderColor: 'var(--accent)',
+            color: 'var(--text-primary)',
+          }}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <ShieldCheck className="w-4 h-4 shrink-0" style={{ color: 'var(--accent-text)' }} />
+            <span className="truncate">
+              <strong className="font-semibold">IT Support View</strong> · Viewing{' '}
+              {auth.name} ({auth.email})
+              {auth.impersonatedBy ? ` as ${auth.impersonatedBy.email}` : ''}
+            </span>
+          </div>
+          {canReturnToIT && (
+            <button
+              type="button"
+              onClick={() => void exitITSupportView()}
+              className="h-8 px-3 rounded-lg text-xs font-semibold border cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-strong)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Return to IT Console
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="flex-1 flex flex-col lg:flex-row">
         {/* Desktop 240px Sidebar */}

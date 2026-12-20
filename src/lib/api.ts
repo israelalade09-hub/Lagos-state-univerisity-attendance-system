@@ -66,6 +66,7 @@ async function request<T>(
 export interface AuthStatusResponse {
   itSetupRequired: boolean;
   itUsingEnvOverride: boolean;
+  itRegisterCodeConfigured: boolean;
   itLockout: ITLockoutState;
 }
 
@@ -159,6 +160,89 @@ export interface AdminHealthResponse {
   safeguards: Array<{ id: string; label: string; active: boolean }>;
 }
 
+export interface StudentReviewResponse {
+  student: DirectoryUser;
+  hasPasswordCredential: boolean;
+  hasEncryptedEmbedding: boolean;
+  stats: {
+    enrolledCoursesCount: number;
+    attendanceCount: number;
+    fraudFlagCount: number;
+    rebindCount: number;
+  };
+  enrolledCourses: Array<{
+    id: string;
+    courseCode: string;
+    title: string;
+    section: string;
+    status: string;
+  }>;
+}
+
+export interface ITAccountSummary {
+  id: string;
+  name: string;
+  email: string;
+  universityId: string;
+  department: string;
+  hasPasswordCredential: boolean;
+  authMethod: 'env_override' | 'scrypt_hash' | 'unconfigured';
+  isPrimary: boolean;
+}
+
+export interface ITAccountDirectoryResponse {
+  source: 'mongodb' | 'local_fallback';
+  mongo: {
+    status: 'connected' | 'fallback' | 'connecting';
+    configured: boolean;
+    dbName: string;
+    latencyMs: number | null;
+    detail: string;
+  };
+  total: number;
+  accounts: ITAccountSummary[];
+}
+
+export interface AllAccountSummary {
+  id: string;
+  name: string;
+  email: string;
+  universityId: string;
+  matricNumber: string | null;
+  department: string;
+  level: string | null;
+  phone: string | null;
+  role: 'student' | 'teacher' | 'it';
+  accountStatus: 'active' | 'suspended';
+  suspendedAt: string | null;
+  suspendedReason: string | null;
+  hasPasswordCredential: boolean;
+  authMethod: 'env_override' | 'scrypt_hash' | 'unconfigured';
+  isPrimary: boolean;
+  embeddingStatus: 'active' | 'pending' | 'deleted';
+  enrolledCoursesCount: number;
+  attendanceCount: number;
+}
+
+export interface AllAccountsDirectoryResponse {
+  source: 'mongodb' | 'local_fallback';
+  mongo: {
+    status: 'connected' | 'fallback' | 'connecting';
+    configured: boolean;
+    dbName: string;
+    latencyMs: number | null;
+    detail: string;
+  };
+  total: number;
+  counts: {
+    student: number;
+    teacher: number;
+    it: number;
+    suspended: number;
+  };
+  accounts: AllAccountSummary[];
+}
+
 // Deterministic client-side normalized numeric embedding (no raw photos transmitted)
 export function makeEmbeddingVector(seed: number): number[] {
   const vec: number[] = [];
@@ -181,10 +265,23 @@ export const STUDENT_SEED_BY_ID: Record<string, number> = {
 export const api = {
   getAuthStatus: () => request<AuthStatusResponse>('/auth/status'),
 
-  setupITAdmin: (password: string, confirmPassword: string) =>
-    request<{ ok: boolean; message: string }>('/auth/it/setup', {
+  setupITAdmin: (password: string, confirmPassword: string, name?: string, email?: string) =>
+    request<{ ok: boolean; email?: string; message: string }>('/auth/it/setup', {
       method: 'POST',
-      body: JSON.stringify({ password, confirmPassword }),
+      body: JSON.stringify({ password, confirmPassword, name, email }),
+    }),
+
+  registerITStaff: (payload: {
+    name: string;
+    email: string;
+    department: string;
+    password: string;
+    confirmPassword: string;
+    inviteCode: string;
+  }) =>
+    request<{ ok: boolean; user: DirectoryUser; message: string }>('/auth/it/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   loginStudent: (
@@ -418,6 +515,55 @@ export const api = {
       `/admin/enrollments/${encodeURIComponent(userId)}`,
       { method: 'DELETE' }
     ),
+
+  getStudentReview: (userId: string) =>
+    request<StudentReviewResponse>(`/admin/students/${encodeURIComponent(userId)}`),
+
+  deleteStudentAccount: (userId: string) =>
+    request<{ ok: boolean; deletedUserId: string; deletedEmail: string }>(
+      `/admin/students/${encodeURIComponent(userId)}`,
+      { method: 'DELETE' }
+    ),
+
+  getITUsers: () => request<ITAccountDirectoryResponse>('/admin/it-users'),
+
+  createITUser: (payload: {
+    name: string;
+    email: string;
+    universityId?: string;
+    department: string;
+    password: string;
+  }) =>
+    request<{ ok: boolean; user: DirectoryUser }>('/admin/it-users', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  impersonateStudent: (identifier: string) =>
+    request<AuthSuccessResponse>('/admin/impersonate-student', {
+      method: 'POST',
+      body: JSON.stringify({ email: identifier }),
+    }),
+
+  getAllAccounts: () => request<AllAccountsDirectoryResponse>('/admin/accounts'),
+
+  setAccountStatus: (userId: string, status: 'active' | 'suspended', reason?: string) =>
+    request<{ ok: boolean; user: DirectoryUser }>(
+      `/admin/accounts/${encodeURIComponent(userId)}/status`,
+      { method: 'PATCH', body: JSON.stringify({ status, reason }) }
+    ),
+
+  deleteAccount: (userId: string) =>
+    request<{ ok: boolean; deletedUserId: string; deletedEmail: string; deletedRole: string }>(
+      `/admin/accounts/${encodeURIComponent(userId)}`,
+      { method: 'DELETE' }
+    ),
+
+  impersonateAccount: (target: string) =>
+    request<AuthSuccessResponse>('/admin/impersonate-account', {
+      method: 'POST',
+      body: JSON.stringify({ userId: target }),
+    }),
 
   bulkImportStudents: (rows: Array<{ name: string; universityId: string; email: string; department: string }>) =>
     request<{ ok: boolean; imported: number; users: DirectoryUser[] }>(

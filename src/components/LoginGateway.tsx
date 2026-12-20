@@ -21,6 +21,7 @@ import type { StudentLocationFix, StudentRegistrationOTPResponse } from '../lib/
 import { DEMO_ACCOUNTS } from '../data/seedData';
 import { useVeriRoll } from '../context/VeriRollContext';
 import { UserRole } from '../types/attendance';
+import { PasswordInput } from './PasswordInput';
 import { ResponsiveDrawer } from './ResponsiveDrawer';
 import { TopBar } from './TopBar';
 
@@ -56,7 +57,9 @@ export const LoginGateway: React.FC = () => {
     state,
     itSetupRequired,
     itUsingEnvOverride,
+    itRegisterCodeConfigured,
     setupITAdmin,
+    registerITStaff,
     loginStudent,
     startStudentRegistration,
     resendStudentRegistrationOTP,
@@ -77,7 +80,6 @@ export const LoginGateway: React.FC = () => {
   const [studentMode, setStudentMode] = useState<'login' | 'register'>('login');
   const [stuId, setStuId] = useState('');
   const [stuPass, setStuPass] = useState('');
-  const [simulateNewDevice, setSimulateNewDevice] = useState(false);
   const [stuError, setStuError] = useState('');
   const [stuBusy, setStuBusy] = useState(false);
   const [locStatus, setLocStatus] = useState<'idle' | 'checking' | 'granted' | 'denied' | 'unavailable'>('idle');
@@ -112,10 +114,21 @@ export const LoginGateway: React.FC = () => {
   const [teaError, setTeaError] = useState('');
   const [teaBusy, setTeaBusy] = useState(false);
 
-  // IT form & first-run claim state
+  // IT form, first-run claim & staff registration state
+  const [itMode, setItMode] = useState<'login' | 'register'>('login');
+  const [itSetupName, setItSetupName] = useState('');
+  const [itSetupEmail, setItSetupEmail] = useState('');
   const [itSetupPass, setItSetupPass] = useState('');
   const [itSetupConfirm, setItSetupConfirm] = useState('');
   const [itSetupError, setItSetupError] = useState('');
+  const [itRegName, setItRegName] = useState('');
+  const [itRegEmail, setItRegEmail] = useState('');
+  const [itRegDept, setItRegDept] = useState('Information Security');
+  const [itRegPass, setItRegPass] = useState('');
+  const [itRegConfirm, setItRegConfirm] = useState('');
+  const [itRegCode, setItRegCode] = useState('');
+  const [itRegError, setItRegError] = useState('');
+  const [itRegSuccess, setItRegSuccess] = useState('');
   const [itEmail, setItEmail] = useState('');
   const [itPass, setItPass] = useState('');
   const [itStep, setItStep] = useState<'credentials' | 'mfa'>('credentials');
@@ -203,6 +216,11 @@ export const LoginGateway: React.FC = () => {
       setRegOtpInfo(null);
       setLocStatus('idle');
     }
+    if (role === 'it') {
+      setItMode('login');
+      setItRegError('');
+      setItRegSuccess('');
+    }
   };
 
   const handleStudentSubmit = async (e: React.FormEvent) => {
@@ -219,7 +237,7 @@ export const LoginGateway: React.FC = () => {
     }
     setStuBusy(true);
     setStuError('');
-    const res = await loginStudent(stuId, stuPass, simulateNewDevice, locFix);
+    const res = await loginStudent(stuId, stuPass, false, locFix);
     setStuBusy(false);
     if (!res.ok) setStuError(res.error ?? 'Sign-in failed.');
   };
@@ -344,16 +362,61 @@ export const LoginGateway: React.FC = () => {
     e.preventDefault();
     setItBusy(true);
     setItSetupError('');
-    const res = await setupITAdmin(itSetupPass, itSetupConfirm);
+    const res = await setupITAdmin(
+      itSetupPass,
+      itSetupConfirm,
+      itSetupName.trim() || undefined,
+      itSetupEmail.trim() || undefined
+    );
     setItBusy(false);
     if (!res.ok) {
       setItSetupError(res.error ?? 'Unable to set IT password.');
       return;
     }
-    setItEmail(DEMO_ACCOUNTS.it.email);
+    setItEmail(res.email || itSetupEmail.trim() || DEMO_ACCOUNTS.it.email);
     setItPass(itSetupPass);
     setItSetupPass('');
     setItSetupConfirm('');
+    setItMode('login');
+  };
+
+  const handleITRegister = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!itRegName.trim() || !itRegEmail.trim() || !itRegPass || !itRegCode.trim()) {
+      setItRegError('Complete your name, email, password, and IT invite code.');
+      return;
+    }
+    if (itRegPass.length < 8) {
+      setItRegError('Password must be at least 8 characters.');
+      return;
+    }
+    if (itRegPass !== itRegConfirm) {
+      setItRegError('Passwords do not match.');
+      return;
+    }
+    setItBusy(true);
+    setItRegError('');
+    setItRegSuccess('');
+    const res = await registerITStaff({
+      name: itRegName.trim(),
+      email: itRegEmail.trim(),
+      department: itRegDept.trim() || 'Information Security',
+      password: itRegPass,
+      confirmPassword: itRegConfirm,
+      inviteCode: itRegCode.trim(),
+    });
+    setItBusy(false);
+    if (!res.ok) {
+      setItRegError(res.error ?? 'Unable to register IT staff account.');
+      return;
+    }
+    setItEmail(itRegEmail.trim().toLowerCase());
+    setItPass(itRegPass);
+    setItRegPass('');
+    setItRegConfirm('');
+    setItRegCode('');
+    setItRegSuccess('IT account registered. Sign in with MFA below.');
+    setItMode('login');
   };
 
   const handleITCreds = async (e: React.FormEvent) => {
@@ -862,9 +925,8 @@ export const LoginGateway: React.FC = () => {
                           >
                             Password
                           </label>
-                          <input
+                          <PasswordInput
                             id="stu-pass"
-                            type="password"
                             value={stuPass}
                             onChange={(e) => setStuPass(e.target.value)}
                             placeholder="Enter password"
@@ -876,37 +938,6 @@ export const LoginGateway: React.FC = () => {
                             }}
                           />
                         </div>
-
-                        {/* Device Fingerprint Simulation Toggle */}
-                        <label
-                          className="flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer"
-                          style={{
-                            backgroundColor: 'var(--bg-surface-alt)',
-                            borderColor: simulateNewDevice
-                              ? 'var(--status-warn)'
-                              : 'var(--border-subtle)',
-                          }}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={simulateNewDevice}
-                            onChange={(e) => setSimulateNewDevice(e.target.checked)}
-                            className="mt-0.5 accent-[#facc15]"
-                          />
-                          <div className="text-xs leading-relaxed">
-                            <span
-                              className="font-semibold block"
-                              style={{ color: 'var(--text-primary)' }}
-                            >
-                              Simulate sign-in from an unrecognized phone
-                            </span>
-                            <span style={{ color: 'var(--text-muted)' }}>
-                              {simulateNewDevice
-                                ? 'Triggers the Device Re-Bind flow immediately after sign-in.'
-                                : 'Hardware hash sha256:8f4c...d19a matches your bound device.'}
-                            </span>
-                          </div>
-                        </label>
 
                         {/* Required Pre-Login Location Gate */}
                         <div
@@ -1163,9 +1194,8 @@ export const LoginGateway: React.FC = () => {
                             <label htmlFor="reg-pass" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
                               Password (min 8 chars)
                             </label>
-                            <input
+                            <PasswordInput
                               id="reg-pass"
-                              type="password"
                               value={regPassword}
                               onChange={(e) => setRegPassword(e.target.value)}
                               placeholder="Create password"
@@ -1182,9 +1212,8 @@ export const LoginGateway: React.FC = () => {
                             <label htmlFor="reg-pass2" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
                               Confirm password
                             </label>
-                            <input
+                            <PasswordInput
                               id="reg-pass2"
-                              type="password"
                               value={regConfirmPassword}
                               onChange={(e) => setRegConfirmPassword(e.target.value)}
                               placeholder="Repeat password"
@@ -1513,9 +1542,8 @@ export const LoginGateway: React.FC = () => {
                             >
                               Password
                             </label>
-                            <input
+                            <PasswordInput
                               id="tea-pass"
-                              type="password"
                               value={teaPass}
                               onChange={(e) => setTeaPass(e.target.value)}
                               placeholder="Enter faculty password"
@@ -1661,27 +1689,65 @@ export const LoginGateway: React.FC = () => {
                     )}
 
                     {itSetupRequired ? (
-                      <form onSubmit={handleITSetup} className="space-y-5">
+                      <form onSubmit={handleITSetup} className="space-y-4">
                         <div className="space-y-1.5">
                           <h2
                             className="font-display text-lg font-semibold"
                             style={{ color: 'var(--text-primary)' }}
                           >
-                            Set initial IT admin password
+                            Register initial IT admin account
                           </h2>
                           <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                            First-time setup for <span className="font-mono-tabular">{DEMO_ACCOUNTS.it.email}</span>.
-                            This password is hashed with scrypt and locks setup once saved. For deployed environments, you can also set <span className="font-mono-tabular">IT_ADMIN_PASSWORD</span> in Settings → Secrets.
+                            First-time setup. Choose your IT email and password (stored as a scrypt hash)
+                            to manage students, open any student dashboard by email, and invite more IT staff.
                           </p>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="space-y-1.5">
+                            <label htmlFor="it-setup-name" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                              Full name (optional)
+                            </label>
+                            <input
+                              id="it-setup-name"
+                              type="text"
+                              value={itSetupName}
+                              onChange={(e) => setItSetupName(e.target.value)}
+                              placeholder="e.g., Marcus Cole"
+                              className="w-full h-11 px-3.5 rounded-xl text-sm border"
+                              style={{
+                                backgroundColor: 'var(--bg-surface-alt)',
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-primary)',
+                              }}
+                            />
+                          </div>
+                          <div className="space-y-1.5">
+                            <label htmlFor="it-setup-email" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                              IT email (optional)
+                            </label>
+                            <input
+                              id="it-setup-email"
+                              type="email"
+                              value={itSetupEmail}
+                              onChange={(e) => setItSetupEmail(e.target.value)}
+                              placeholder={DEMO_ACCOUNTS.it.email}
+                              className="w-full h-11 px-3.5 rounded-xl text-sm border"
+                              style={{
+                                backgroundColor: 'var(--bg-surface-alt)',
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-primary)',
+                              }}
+                            />
+                          </div>
                         </div>
 
                         <div className="space-y-1.5">
                           <label htmlFor="it-setup-pass" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
                             New IT password (min 8 characters)
                           </label>
-                          <input
+                          <PasswordInput
                             id="it-setup-pass"
-                            type="password"
                             value={itSetupPass}
                             onChange={(e) => setItSetupPass(e.target.value)}
                             placeholder="Create a strong password"
@@ -1698,9 +1764,8 @@ export const LoginGateway: React.FC = () => {
                           <label htmlFor="it-setup-confirm" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
                             Confirm password
                           </label>
-                          <input
+                          <PasswordInput
                             id="it-setup-confirm"
-                            type="password"
                             value={itSetupConfirm}
                             onChange={(e) => setItSetupConfirm(e.target.value)}
                             placeholder="Repeat password"
@@ -1726,103 +1791,326 @@ export const LoginGateway: React.FC = () => {
                           className="vr-btn-primary w-full h-12 rounded-xl text-sm cursor-pointer inline-flex items-center justify-center gap-2 disabled:opacity-60"
                         >
                           <ShieldCheck className="w-4 h-4" />
-                          {itBusy ? 'Saving...' : 'Save IT admin password'}
+                          {itBusy ? 'Saving...' : 'Save IT admin account'}
                         </button>
                       </form>
                     ) : itStep === 'credentials' ? (
-                      <form onSubmit={handleITCreds} className="space-y-5">
-                        <div className="flex items-center justify-between gap-3">
-                          <h2
-                            className="font-display text-lg font-semibold"
-                            style={{ color: 'var(--text-primary)' }}
-                          >
-                            IT & Registrar Authentication
-                          </h2>
+                      <div className="space-y-5">
+                        {/* Sign In / Register IT Staff Switcher */}
+                        <div
+                          className="grid grid-cols-2 p-1 rounded-xl border"
+                          style={{
+                            backgroundColor: 'var(--bg-surface-alt)',
+                            borderColor: 'var(--border-subtle)',
+                          }}
+                        >
                           <button
                             type="button"
                             onClick={() => {
-                              setItEmail(DEMO_ACCOUNTS.it.email);
+                              setItMode('login');
                               setItError('');
                             }}
-                            className="text-xs font-semibold cursor-pointer whitespace-nowrap"
-                            style={{ color: 'var(--accent-text)' }}
+                            className="h-9 rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors"
+                            style={
+                              itMode === 'login'
+                                ? {
+                                    backgroundColor: 'var(--bg-surface)',
+                                    color: 'var(--text-primary)',
+                                    boxShadow: '0 1px 2px rgba(0,0,0,0.08)',
+                                  }
+                                : { color: 'var(--text-muted)' }
+                            }
                           >
-                            Fill staff email
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            Sign in
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setItMode('register');
+                              setItRegError('');
+                              setItRegSuccess('');
+                            }}
+                            className="h-9 rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors"
+                            style={
+                              itMode === 'register'
+                                ? {
+                                    backgroundColor: 'var(--bg-surface)',
+                                    color: 'var(--text-primary)',
+                                    boxShadow: '0 1px 2px rgba(0,0,0,0.08)',
+                                  }
+                                : { color: 'var(--text-muted)' }
+                            }
+                          >
+                            <UserPlus className="w-3.5 h-3.5" />
+                            Register IT staff
                           </button>
                         </div>
 
-                        <div className="space-y-1.5">
-                          <label
-                            htmlFor="it-email"
-                            className="block text-xs font-medium"
-                            style={{ color: 'var(--text-secondary)' }}
-                          >
-                            IT staff email or badge ID
-                          </label>
-                          <input
-                            id="it-email"
-                            type="text"
-                            value={itEmail}
-                            onChange={(e) => setItEmail(e.target.value)}
-                            placeholder="marcus.cole@university.edu"
-                            className="w-full h-11 px-3.5 rounded-xl text-sm border"
-                            style={{
-                              backgroundColor: 'var(--bg-surface-alt)',
-                              borderColor: 'var(--border-subtle)',
-                              color: 'var(--text-primary)',
-                            }}
-                          />
-                        </div>
+                        {itMode === 'login' ? (
+                          <form onSubmit={handleITCreds} className="space-y-5">
+                            <div className="flex items-center justify-between gap-3">
+                              <h2
+                                className="font-display text-lg font-semibold"
+                                style={{ color: 'var(--text-primary)' }}
+                              >
+                                IT & Registrar Authentication
+                              </h2>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setItEmail(DEMO_ACCOUNTS.it.email);
+                                  setItError('');
+                                }}
+                                className="text-xs font-semibold cursor-pointer whitespace-nowrap"
+                                style={{ color: 'var(--accent-text)' }}
+                              >
+                                Fill staff email
+                              </button>
+                            </div>
 
-                        <div className="space-y-1.5">
-                          <label
-                            htmlFor="it-pass"
-                            className="block text-xs font-medium"
-                            style={{ color: 'var(--text-secondary)' }}
-                          >
-                            Password
-                          </label>
-                          <input
-                            id="it-pass"
-                            type="password"
-                            value={itPass}
-                            onChange={(e) => setItPass(e.target.value)}
-                            placeholder="Enter IT password"
-                            className="w-full h-11 px-3.5 rounded-xl text-sm border"
-                            style={{
-                              backgroundColor: 'var(--bg-surface-alt)',
-                              borderColor: 'var(--border-subtle)',
-                              color: 'var(--text-primary)',
-                            }}
-                          />
-                        </div>
+                            {itRegSuccess && (
+                              <p
+                                className="text-xs flex items-center gap-2 font-medium p-3 rounded-xl border"
+                                style={{
+                                  color: 'var(--status-ok)',
+                                  borderColor: 'var(--status-ok)',
+                                  backgroundColor: 'var(--status-ok-soft)',
+                                }}
+                              >
+                                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                                {itRegSuccess}
+                              </p>
+                            )}
 
-                        {itError && (
-                          <p
-                            className="text-xs flex items-center gap-2 font-medium"
-                            style={{ color: 'var(--status-err)' }}
-                          >
-                            <AlertCircle className="w-4 h-4 shrink-0" />
-                            {itError}
-                          </p>
+                            <div className="space-y-1.5">
+                              <label
+                                htmlFor="it-email"
+                                className="block text-xs font-medium"
+                                style={{ color: 'var(--text-secondary)' }}
+                              >
+                                IT staff email or badge ID
+                              </label>
+                              <input
+                                id="it-email"
+                                type="text"
+                                value={itEmail}
+                                onChange={(e) => setItEmail(e.target.value)}
+                                placeholder="marcus.cole@university.edu"
+                                className="w-full h-11 px-3.5 rounded-xl text-sm border"
+                                style={{
+                                  backgroundColor: 'var(--bg-surface-alt)',
+                                  borderColor: 'var(--border-subtle)',
+                                  color: 'var(--text-primary)',
+                                }}
+                              />
+                            </div>
+
+                            <div className="space-y-1.5">
+                              <label
+                                htmlFor="it-pass"
+                                className="block text-xs font-medium"
+                                style={{ color: 'var(--text-secondary)' }}
+                              >
+                                Password
+                              </label>
+                              <PasswordInput
+                                id="it-pass"
+                                value={itPass}
+                                onChange={(e) => setItPass(e.target.value)}
+                                placeholder="Enter IT password"
+                                className="w-full h-11 px-3.5 rounded-xl text-sm border"
+                                style={{
+                                  backgroundColor: 'var(--bg-surface-alt)',
+                                  borderColor: 'var(--border-subtle)',
+                                  color: 'var(--text-primary)',
+                                }}
+                              />
+                            </div>
+
+                            {itError && (
+                              <p
+                                className="text-xs flex items-center gap-2 font-medium"
+                                style={{ color: 'var(--status-err)' }}
+                              >
+                                <AlertCircle className="w-4 h-4 shrink-0" />
+                                {itError}
+                              </p>
+                            )}
+
+                            <button
+                              type="submit"
+                              disabled={isLocked || itBusy}
+                              className="vr-btn-primary w-full h-12 rounded-xl text-sm cursor-pointer inline-flex items-center justify-center gap-2 disabled:opacity-60"
+                            >
+                              <Lock className="w-4 h-4" />
+                              {itBusy ? 'Checking...' : 'Continue to mandatory MFA'}
+                            </button>
+
+                            <p
+                              className="text-xs font-mono-tabular"
+                              style={{ color: 'var(--text-muted)' }}
+                            >
+                              Staff portal · {itUsingEnvOverride ? 'Primary managed via secret' : 'scrypt hashed credentials'}
+                            </p>
+                          </form>
+                        ) : (
+                          <form onSubmit={handleITRegister} className="space-y-4">
+                            <div className="space-y-1">
+                              <h2
+                                className="font-display text-lg font-semibold"
+                                style={{ color: 'var(--text-primary)' }}
+                              >
+                                Register IT personnel
+                              </h2>
+                              <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                                Create your own IT account to review/delete students and open any student dashboard using your email.
+                              </p>
+                            </div>
+
+                            {!itRegisterCodeConfigured && (
+                              <div
+                                className="p-3 rounded-xl border text-xs leading-relaxed"
+                                style={{
+                                  backgroundColor: 'var(--bg-surface-alt)',
+                                  borderColor: 'var(--border-strong)',
+                                  color: 'var(--text-secondary)',
+                                }}
+                              >
+                                Self-registration is locked until an invite code is set as{' '}
+                                <span className="font-mono-tabular font-semibold" style={{ color: 'var(--text-primary)' }}>
+                                  IT_REGISTER_CODE
+                                </span>{' '}
+                                in Settings → Secrets. Existing IT admins can also add your account directly inside IT Console → Policy & IT personnel.
+                              </div>
+                            )}
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                              <div className="space-y-1">
+                                <label htmlFor="it-reg-name" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                                  Full name
+                                </label>
+                                <input
+                                  id="it-reg-name"
+                                  type="text"
+                                  value={itRegName}
+                                  onChange={(e) => setItRegName(e.target.value)}
+                                  placeholder="e.g., Jordan Patel"
+                                  className="w-full h-10 px-3 rounded-xl text-sm border"
+                                  style={{
+                                    backgroundColor: 'var(--bg-surface-alt)',
+                                    borderColor: 'var(--border-subtle)',
+                                    color: 'var(--text-primary)',
+                                  }}
+                                />
+                              </div>
+                              <div className="space-y-1">
+                                <label htmlFor="it-reg-email" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                                  IT email
+                                </label>
+                                <input
+                                  id="it-reg-email"
+                                  type="email"
+                                  value={itRegEmail}
+                                  onChange={(e) => setItRegEmail(e.target.value)}
+                                  placeholder="you@university.edu"
+                                  className="w-full h-10 px-3 rounded-xl text-sm border"
+                                  style={{
+                                    backgroundColor: 'var(--bg-surface-alt)',
+                                    borderColor: 'var(--border-subtle)',
+                                    color: 'var(--text-primary)',
+                                  }}
+                                />
+                              </div>
+                              <div className="space-y-1 sm:col-span-2">
+                                <label htmlFor="it-reg-dept" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                                  Department / Unit
+                                </label>
+                                <input
+                                  id="it-reg-dept"
+                                  type="text"
+                                  value={itRegDept}
+                                  onChange={(e) => setItRegDept(e.target.value)}
+                                  placeholder="Information Security"
+                                  className="w-full h-10 px-3 rounded-xl text-sm border"
+                                  style={{
+                                    backgroundColor: 'var(--bg-surface-alt)',
+                                    borderColor: 'var(--border-subtle)',
+                                    color: 'var(--text-primary)',
+                                  }}
+                                />
+                              </div>
+                              <div className="space-y-1">
+                                <label htmlFor="it-reg-pass" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                                  Password
+                                </label>
+                                <PasswordInput
+                                  id="it-reg-pass"
+                                  value={itRegPass}
+                                  onChange={(e) => setItRegPass(e.target.value)}
+                                  placeholder="Min 8 characters"
+                                  className="w-full h-10 px-3 rounded-xl text-sm border"
+                                  style={{
+                                    backgroundColor: 'var(--bg-surface-alt)',
+                                    borderColor: 'var(--border-subtle)',
+                                    color: 'var(--text-primary)',
+                                  }}
+                                />
+                              </div>
+                              <div className="space-y-1">
+                                <label htmlFor="it-reg-confirm" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                                  Confirm password
+                                </label>
+                                <PasswordInput
+                                  id="it-reg-confirm"
+                                  value={itRegConfirm}
+                                  onChange={(e) => setItRegConfirm(e.target.value)}
+                                  placeholder="Repeat password"
+                                  className="w-full h-10 px-3 rounded-xl text-sm border"
+                                  style={{
+                                    backgroundColor: 'var(--bg-surface-alt)',
+                                    borderColor: 'var(--border-subtle)',
+                                    color: 'var(--text-primary)',
+                                  }}
+                                />
+                              </div>
+                              <div className="space-y-1 sm:col-span-2">
+                                <label htmlFor="it-reg-code" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                                  IT registration invite code
+                                </label>
+                                <PasswordInput
+                                  id="it-reg-code"
+                                  value={itRegCode}
+                                  onChange={(e) => setItRegCode(e.target.value)}
+                                  placeholder="Enter IT_REGISTER_CODE secret"
+                                  className="w-full h-10 px-3 rounded-xl text-sm font-mono-tabular border"
+                                  style={{
+                                    backgroundColor: 'var(--bg-surface-alt)',
+                                    borderColor: 'var(--border-subtle)',
+                                    color: 'var(--text-primary)',
+                                  }}
+                                />
+                              </div>
+                            </div>
+
+                            {itRegError && (
+                              <p className="text-xs flex items-center gap-2 font-medium" style={{ color: 'var(--status-err)' }}>
+                                <AlertCircle className="w-4 h-4 shrink-0" />
+                                {itRegError}
+                              </p>
+                            )}
+
+                            <button
+                              type="submit"
+                              disabled={itBusy || !itRegisterCodeConfigured}
+                              className="vr-btn-primary w-full h-11 rounded-xl text-sm cursor-pointer inline-flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
+                              <UserPlus className="w-4 h-4" />
+                              {itBusy ? 'Registering…' : 'Create IT staff account'}
+                            </button>
+                          </form>
                         )}
-
-                        <button
-                          type="submit"
-                          disabled={isLocked || itBusy}
-                          className="vr-btn-primary w-full h-12 rounded-xl text-sm cursor-pointer inline-flex items-center justify-center gap-2 disabled:opacity-60"
-                        >
-                          <Lock className="w-4 h-4" />
-                          {itBusy ? 'Checking...' : 'Continue to mandatory MFA'}
-                        </button>
-
-                        <p
-                          className="text-xs font-mono-tabular"
-                          style={{ color: 'var(--text-muted)' }}
-                        >
-                          Staff account: {DEMO_ACCOUNTS.it.email} · {itUsingEnvOverride ? 'Managed via secret' : 'Claimed scrypt hash'}
-                        </p>
-                      </form>
+                      </div>
                     ) : (
                       <form onSubmit={handleITMfa} className="space-y-5">
                         <div className="space-y-1.5">

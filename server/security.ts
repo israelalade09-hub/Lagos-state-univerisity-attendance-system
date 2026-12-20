@@ -148,11 +148,17 @@ export interface AuthTokenClaims {
   authMethod: string;
   mfaVerified: boolean;
   deviceMatchStatus: 'verified' | 'unrecognized' | 'not_required';
+  impersonatedBy?: {
+    userId: string;
+    name: string;
+    email: string;
+  };
   iat: number;
   exp: number;
 }
 
 const revokedTokenIds = new Map<string, number>();
+const userRevokedBefore = new Map<string, number>();
 
 export function revokeToken(jti: string, expMs: number): void {
   revokedTokenIds.set(jti, expMs);
@@ -161,6 +167,10 @@ export function revokeToken(jti: string, expMs: number): void {
   for (const [id, expiry] of revokedTokenIds.entries()) {
     if (expiry < now) revokedTokenIds.delete(id);
   }
+}
+
+export function revokeAllTokensForUser(userId: string): void {
+  userRevokedBefore.set(userId, Date.now());
 }
 
 function base64UrlEncode(buf: Buffer | string): string {
@@ -209,6 +219,8 @@ export function verifyAuthToken(token: string): AuthTokenClaims | null {
       return null;
     }
     if (revokedTokenIds.has(decoded.jti)) return null;
+    const revokedAt = userRevokedBefore.get(decoded.sub);
+    if (revokedAt && decoded.iat <= revokedAt) return null;
     return decoded;
   } catch {
     return null;

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   Ban,
   CheckCircle2,
   ChevronRight,
@@ -12,6 +13,7 @@ import {
   Radio,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
   Smartphone,
   Trash2,
   UserCheck,
@@ -69,6 +71,8 @@ export const StudentPortal: React.FC = () => {
   const {
     state,
     qrSecondsLeft,
+    canReturnToIT,
+    exitITSupportView,
     refreshBootstrap,
     pushToast,
     clearPendingRebindRedirect,
@@ -444,6 +448,41 @@ export const StudentPortal: React.FC = () => {
   return (
     <div className="min-h-dvh flex flex-col pb-safe-nav overflow-x-clip">
       <TopBar centerLinks={centerNav} />
+
+      {(auth.impersonatedBy || canReturnToIT) && (
+        <div
+          className="border-b px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+          style={{
+            backgroundColor: 'var(--accent-soft)',
+            borderColor: 'var(--accent)',
+            color: 'var(--text-primary)',
+          }}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <ShieldCheck className="w-4 h-4 shrink-0" style={{ color: 'var(--accent-text)' }} />
+            <span className="truncate">
+              <strong className="font-semibold">IT Support View</strong> · Viewing{' '}
+              {auth.name} ({auth.email})
+              {auth.impersonatedBy ? ` as ${auth.impersonatedBy.email}` : ''}
+            </span>
+          </div>
+          {canReturnToIT && (
+            <button
+              type="button"
+              onClick={() => void exitITSupportView()}
+              className="h-8 px-3 rounded-lg text-xs font-semibold border cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-strong)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Return to IT Console
+            </button>
+          )}
+        </div>
+      )}
 
       <main className="flex-1 w-full max-w-[1160px] mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-10">
         {/* Identity strip */}
@@ -1029,30 +1068,33 @@ export const StudentPortal: React.FC = () => {
                 >
                   Fingerprint: {currentUser?.boundDeviceFingerprint ?? '—'}
                 </div>
-                {currentUser?.previousDeviceId && (
-                  <div
-                    className="font-mono-tabular text-xs"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
-                    Previous (invalidated): {currentUser.previousDeviceId}
-                  </div>
-                )}
+                {(auth.deviceMatchStatus === 'unrecognized' || state.pendingRebindRedirect) &&
+                  currentUser?.previousDeviceId && (
+                    <div
+                      className="font-mono-tabular text-xs"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      Previous (invalidated): {currentUser.previousDeviceId}
+                    </div>
+                  )}
               </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setRebindOpen(true);
-                  setRebindStep('intro');
-                  setRebindFails(0);
-                  setOtpInput('');
-                  setOtpError('');
-                }}
-                className="vr-btn-primary w-full h-11 rounded-xl text-sm cursor-pointer inline-flex items-center justify-center gap-2"
-              >
-                <RefreshCw className="w-4 h-4" />
-                Re-bind a new device
-              </button>
+              {(auth.deviceMatchStatus === 'unrecognized' || state.pendingRebindRedirect) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRebindOpen(true);
+                    setRebindStep('intro');
+                    setRebindFails(0);
+                    setOtpInput('');
+                    setOtpError('');
+                  }}
+                  className="vr-btn-primary w-full h-11 rounded-xl text-sm cursor-pointer inline-flex items-center justify-center gap-2"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  Re-bind a new device
+                </button>
+              )}
             </section>
 
             {/* Biometric Consent & Privacy Card */}
