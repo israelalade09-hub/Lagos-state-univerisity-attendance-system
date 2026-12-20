@@ -17,6 +17,7 @@ import {
 import { useVeriRoll } from '../context/VeriRollContext';
 import { CourseSession, DirectoryUser } from '../types/attendance';
 import { RotatingQR } from './RotatingQR';
+import { ResponsiveDrawer } from './ResponsiveDrawer';
 import { TopBar } from './TopBar';
 
 type TeacherView = 'live' | 'schedule' | 'reports';
@@ -50,6 +51,7 @@ export const TeacherPortal: React.FC = () => {
 
   const auth = state.authSession!;
   const [view, setView] = useState<TeacherView>('live');
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [rosterFilter, setRosterFilter] = useState<RosterFilter>('all');
   const [rosterSearch, setRosterSearch] = useState('');
   const [selectedCourseFilter, setSelectedCourseFilter] = useState<string>('all');
@@ -246,8 +248,13 @@ export const TeacherPortal: React.FC = () => {
     : null;
 
   return (
-    <div className="min-h-screen flex flex-col">
-      <TopBar contextLabel={`Teacher Portal · ${auth.name} (${auth.universityId})`} />
+    <div className="min-h-dvh flex flex-col overflow-x-clip">
+      <TopBar
+        contextLabel={`Teacher Portal · ${auth.name} (${auth.universityId})`}
+        onMenuClick={() => setDrawerOpen(true)}
+        menuLabel="Open Teacher navigation"
+        showMenuBelow="lg"
+      />
 
       <div className="flex-1 flex flex-col lg:flex-row">
         {/* Desktop 240px Sidebar */}
@@ -308,35 +315,51 @@ export const TeacherPortal: React.FC = () => {
           </div>
         </aside>
 
-        {/* Mobile View Tabs */}
-        <div
-          className="lg:hidden flex items-center gap-1 p-2 border-b overflow-x-auto"
-          style={{
-            backgroundColor: 'var(--bg-surface)',
-            borderColor: 'var(--border-subtle)',
-          }}
+        {/* Slide-Out Drawer on Phones & Tablets (<lg) */}
+        <ResponsiveDrawer
+          open={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          title={auth.name}
+          subtitle={
+            auth.authMethod === 'teacher_sso'
+              ? 'Teacher · University SSO'
+              : 'Teacher · MFA Verified'
+          }
+          footer={
+            <div className="text-xs space-y-1" style={{ color: 'var(--text-muted)' }}>
+              <p className="font-medium" style={{ color: 'var(--text-secondary)' }}>
+                Assigned courses
+              </p>
+              <p className="font-mono-tabular">{assignedCourseCodes.join(' · ')}</p>
+            </div>
+          }
         >
           {navItems.map((item) => {
+            const Icon = item.icon;
             const active = view === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setView(item.id)}
-                className="h-9 px-3.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                onClick={() => {
+                  setView(item.id);
+                  setDrawerOpen(false);
+                }}
+                className="w-full min-h-[44px] px-3.5 rounded-lg flex items-center gap-3 text-sm font-medium transition-colors cursor-pointer"
                 style={{
-                  backgroundColor: active ? 'var(--accent)' : 'transparent',
-                  color: active ? 'var(--accent-ink)' : 'var(--text-secondary)',
+                  backgroundColor: active ? 'var(--accent-soft)' : 'transparent',
+                  color: active ? 'var(--accent-text)' : 'var(--text-secondary)',
                 }}
               >
-                {item.label}
+                <Icon className="w-4 h-4 shrink-0" />
+                <span>{item.label}</span>
               </button>
             );
           })}
-        </div>
+        </ResponsiveDrawer>
 
         {/* Main Viewport */}
-        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 lg:py-8 max-w-[1280px] w-full mx-auto space-y-6">
+        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-5 sm:py-6 lg:py-8 pb-safe max-w-[1280px] w-full mx-auto space-y-6">
           {/* VIEW 1: LIVE SESSION */}
           {view === 'live' && (
             <>
@@ -835,8 +858,104 @@ export const TeacherPortal: React.FC = () => {
                 </div>
               </div>
 
-              <div className="vr-surface rounded-2xl overflow-x-auto">
-                <table className="w-full text-sm border-collapse min-w-[680px]">
+              {/* Phone Stacked Cards (<md) */}
+              <div className="md:hidden space-y-3">
+                {reportSessions.map((ses) => {
+                  const recs = state.attendance.filter((a) => a.sessionId === ses.id);
+                  const verified = recs.filter(
+                    (a) =>
+                      a.status === 'present' ||
+                      a.status === 'manual_override' ||
+                      a.status === 'manual_verification'
+                  ).length;
+                  const flagged = recs.filter((a) => a.status === 'flagged').length;
+                  const rate =
+                    ses.status === 'cancelled'
+                      ? 'Excluded'
+                      : ses.enrolledStudentIds.length > 0
+                      ? `${Math.round((verified / ses.enrolledStudentIds.length) * 100)}%`
+                      : '0%';
+                  return (
+                    <article
+                      key={ses.id}
+                      className="vr-surface rounded-2xl p-4 space-y-3"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0 space-y-0.5">
+                          <div
+                            className="font-mono-tabular text-[11px]"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            {formatShortDate(ses.scheduledStart)} · {ses.room}
+                          </div>
+                          <h3
+                            className="font-display text-sm font-semibold truncate"
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            {ses.courseCode} · {ses.title}
+                          </h3>
+                        </div>
+                        <span
+                          className="text-xs font-mono-tabular font-medium shrink-0"
+                          style={{
+                            color:
+                              ses.status === 'live'
+                                ? 'var(--status-ok)'
+                                : ses.status === 'cancelled' ||
+                                  ses.status === 'cancelled_midway'
+                                ? 'var(--status-err)'
+                                : 'var(--text-secondary)',
+                          }}
+                        >
+                          {ses.status.replace('_', ' ')}
+                        </span>
+                      </div>
+
+                      <div
+                        className="pt-3 border-t grid grid-cols-3 gap-2 text-xs"
+                        style={{ borderColor: 'var(--border-subtle)' }}
+                      >
+                        <div>
+                          <div style={{ color: 'var(--text-muted)' }}>Verified</div>
+                          <div
+                            className="font-mono-tabular font-semibold mt-0.5"
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            {verified}/{ses.enrolledStudentIds.length}
+                          </div>
+                        </div>
+                        <div>
+                          <div style={{ color: 'var(--text-muted)' }}>Flagged</div>
+                          <div
+                            className="font-mono-tabular font-semibold mt-0.5"
+                            style={{ color: flagged > 0 ? 'var(--status-warn)' : 'var(--text-primary)' }}
+                          >
+                            {flagged}
+                          </div>
+                        </div>
+                        <div className="text-right">
+                          <div style={{ color: 'var(--text-muted)' }}>Rate</div>
+                          <div
+                            className="font-mono-tabular font-semibold mt-0.5"
+                            style={{
+                              color:
+                                ses.status === 'cancelled'
+                                  ? 'var(--text-muted)'
+                                  : 'var(--text-primary)',
+                            }}
+                          >
+                            {rate}
+                          </div>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+
+              {/* Tablet & Desktop Table (md+) */}
+              <div className="hidden md:block vr-surface rounded-2xl overflow-x-auto">
+                <table className="w-full text-sm border-collapse min-w-[640px]">
                   <thead>
                     <tr
                       className="border-b text-xs text-left"
@@ -933,14 +1052,15 @@ export const TeacherPortal: React.FC = () => {
         </main>
       </div>
 
-      {/* MANUAL OVERRIDE / EVIDENCE MODAL */}
+      {/* MANUAL OVERRIDE / EVIDENCE MODAL (Bottom Sheet on Phones) */}
       {inspectStudent && liveSession && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
         >
-          <div className="vr-surface rounded-2xl max-w-lg w-full p-6 space-y-5">
+          <div className="vr-surface rounded-t-2xl sm:rounded-2xl max-w-lg w-full max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-safe space-y-5">
+            <div className="sm:hidden w-10 h-1 rounded-full mx-auto -mt-1" style={{ backgroundColor: 'var(--border-strong)' }} />
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h3
@@ -1048,14 +1168,15 @@ export const TeacherPortal: React.FC = () => {
         </div>
       )}
 
-      {/* CANCEL CLASS MODAL */}
+      {/* CANCEL CLASS MODAL (Bottom Sheet on Phones) */}
       {cancelTarget && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
         >
-          <div className="vr-surface rounded-2xl max-w-md w-full p-6 space-y-5">
+          <div className="vr-surface rounded-t-2xl sm:rounded-2xl max-w-md w-full max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-safe space-y-5">
+            <div className="sm:hidden w-10 h-1 rounded-full mx-auto -mt-1" style={{ backgroundColor: 'var(--border-strong)' }} />
             <div className="flex items-center justify-between">
               <h3
                 className="font-display text-lg font-bold flex items-center gap-2"
@@ -1161,14 +1282,15 @@ export const TeacherPortal: React.FC = () => {
         </div>
       )}
 
-      {/* END SESSION CONFIRMATION */}
+      {/* END SESSION CONFIRMATION (Bottom Sheet on Phones) */}
       {confirmEndOpen && liveSession && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
         >
-          <div className="vr-surface rounded-2xl max-w-sm w-full p-6 space-y-5">
+          <div className="vr-surface rounded-t-2xl sm:rounded-2xl max-w-sm w-full max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-safe space-y-5">
+            <div className="sm:hidden w-10 h-1 rounded-full mx-auto -mt-1" style={{ backgroundColor: 'var(--border-strong)' }} />
             <h3
               className="font-display text-lg font-bold"
               style={{ color: 'var(--text-primary)' }}

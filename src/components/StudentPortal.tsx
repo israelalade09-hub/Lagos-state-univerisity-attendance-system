@@ -334,7 +334,7 @@ export const StudentPortal: React.FC = () => {
   );
 
   return (
-    <div className="min-h-screen flex flex-col pb-20 md:pb-10">
+    <div className="min-h-dvh flex flex-col pb-safe-nav overflow-x-clip">
       <TopBar centerLinks={centerNav} />
 
       <main className="flex-1 w-full max-w-[1160px] mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-10">
@@ -1031,9 +1031,9 @@ export const StudentPortal: React.FC = () => {
         )}
       </main>
 
-      {/* Mobile Bottom Tab Bar (Thumb Zone) */}
+      {/* Mobile Bottom Tab Bar (Thumb Zone with Safe Area) */}
       <nav
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 h-16 border-t backdrop-blur-md grid grid-cols-3"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 pb-safe border-t backdrop-blur-md"
         style={{
           backgroundColor:
             state.theme === 'dark'
@@ -1043,6 +1043,7 @@ export const StudentPortal: React.FC = () => {
         }}
         aria-label="Student navigation"
       >
+        <div className="h-16 grid grid-cols-3">
         {[
           { id: 'home' as const, label: 'Check In', icon: QrCode },
           { id: 'history' as const, label: 'History', icon: History },
@@ -1065,19 +1066,23 @@ export const StudentPortal: React.FC = () => {
             </button>
           );
         })}
+        </div>
       </nav>
 
-      {/* 4-STEP CHECK-IN FLOW OVERLAY */}
+      {/* 4-STEP CHECK-IN FLOW OVERLAY (Bottom Sheet on Phones) */}
       {checkInOpen && primarySession && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm overflow-y-auto"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
         >
-          <div className="vr-surface rounded-2xl w-full max-w-xl overflow-hidden my-auto">
+          <div className="vr-surface rounded-t-2xl sm:rounded-2xl w-full max-w-xl max-h-[92dvh] flex flex-col overflow-hidden">
+            <div className="sm:hidden pt-2.5 flex justify-center shrink-0">
+              <div className="w-10 h-1 rounded-full" style={{ backgroundColor: 'var(--border-strong)' }} />
+            </div>
             {/* 4-Segment Progress Header */}
             <div
-              className="p-5 border-b space-y-4"
+              className="px-5 py-4 border-b space-y-3.5 shrink-0"
               style={{ borderColor: 'var(--border-subtle)' }}
             >
               <div className="flex items-center justify-between gap-3">
@@ -1117,7 +1122,7 @@ export const StudentPortal: React.FC = () => {
               </div>
             </div>
 
-            <div className="p-6 space-y-6">
+            <div className="p-5 sm:p-6 pb-safe overflow-y-auto space-y-5 flex-1">
               {failure ? (
                 /* Non-Alarming Retry State */
                 <div className="space-y-5 text-center py-2">
@@ -1444,11 +1449,12 @@ export const StudentPortal: React.FC = () => {
       {/* RANDOM MID-SESSION RE-VERIFICATION PROMPT (60s) */}
       {activeReverify && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
         >
-          <div className="vr-surface rounded-2xl max-w-md w-full p-6 space-y-5">
+          <div className="vr-surface rounded-t-2xl sm:rounded-2xl max-w-md w-full max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-safe space-y-5">
+            <div className="sm:hidden w-10 h-1 rounded-full mx-auto -mt-1" style={{ backgroundColor: 'var(--border-strong)' }} />
             <div className="flex items-center justify-between">
               <span
                 className="inline-flex items-center gap-1.5 text-xs font-semibold"
@@ -1506,14 +1512,15 @@ export const StudentPortal: React.FC = () => {
         </div>
       )}
 
-      {/* DEVICE RE-BIND MODAL */}
+      {/* DEVICE RE-BIND MODAL (Bottom Sheet on Phones) */}
       {rebindOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm overflow-y-auto"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
         >
-          <div className="vr-surface rounded-2xl max-w-lg w-full p-6 space-y-5 my-auto">
+          <div className="vr-surface rounded-t-2xl sm:rounded-2xl max-w-lg w-full max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-safe space-y-5">
+            <div className="sm:hidden w-10 h-1 rounded-full mx-auto -mt-1" style={{ backgroundColor: 'var(--border-strong)' }} />
             <div className="flex items-center justify-between">
               <h3
                 className="font-display text-lg font-bold"
@@ -1701,14 +1708,15 @@ export const StudentPortal: React.FC = () => {
         </div>
       )}
 
-      {/* BIOMETRIC ENROLLMENT & CONSENT MODAL */}
+      {/* BIOMETRIC ENROLLMENT & CONSENT MODAL (Bottom Sheet on Phones) */}
       {enrollOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm overflow-y-auto"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
         >
-          <div className="vr-surface rounded-2xl max-w-lg w-full p-6 space-y-5 my-auto">
+          <div className="vr-surface rounded-t-2xl sm:rounded-2xl max-w-lg w-full max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-safe space-y-5">
+            <div className="sm:hidden w-10 h-1 rounded-full mx-auto -mt-1" style={{ backgroundColor: 'var(--border-strong)' }} />
             <div className="flex items-center justify-between">
               <h3
                 className="font-display text-lg font-bold"
@@ -1778,11 +1786,12 @@ export const StudentPortal: React.FC = () => {
       {/* MANUAL VERIFICATION / ACCESSIBILITY HELP MODAL */}
       {helpOpen && primarySession && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
         >
-          <div className="vr-surface rounded-2xl max-w-md w-full p-6 space-y-4">
+          <div className="vr-surface rounded-t-2xl sm:rounded-2xl max-w-md w-full max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-safe space-y-4">
+            <div className="sm:hidden w-10 h-1 rounded-full mx-auto -mt-1" style={{ backgroundColor: 'var(--border-strong)' }} />
             <div className="flex items-center justify-between">
               <h3
                 className="font-display text-lg font-bold"
@@ -1834,11 +1843,12 @@ export const StudentPortal: React.FC = () => {
       {/* HISTORY DETAIL DRAWER / MODAL */}
       {historyDetail && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
         >
-          <div className="vr-surface rounded-2xl max-w-md w-full p-6 space-y-4">
+          <div className="vr-surface rounded-t-2xl sm:rounded-2xl max-w-md w-full max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-safe space-y-4">
+            <div className="sm:hidden w-10 h-1 rounded-full mx-auto -mt-1" style={{ backgroundColor: 'var(--border-strong)' }} />
             <div className="flex items-center justify-between">
               <h3
                 className="font-display text-lg font-bold"

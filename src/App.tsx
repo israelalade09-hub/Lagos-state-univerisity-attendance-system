@@ -24,7 +24,7 @@ const AppShell: React.FC = () => {
 
       {/* Non-blocking Toast Notifications */}
       <div
-        className="fixed bottom-20 md:bottom-5 right-4 z-[60] flex flex-col gap-2.5 max-w-sm w-[calc(100vw-2rem)] pointer-events-none"
+        className="fixed bottom-toast-safe right-3 sm:right-4 z-[60] flex flex-col gap-2.5 max-w-sm w-[calc(100vw-1.5rem)] sm:w-[calc(100vw-2rem)] pointer-events-none"
         aria-live="polite"
       >
         {toasts.map((toast) => (

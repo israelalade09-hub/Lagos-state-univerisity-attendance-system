@@ -76,7 +76,7 @@ export const WebcamPreview: React.FC<WebcamPreviewProps> = ({
   return (
     <div
       className={`relative w-full overflow-hidden rounded-xl border ${
-        compact ? 'aspect-[4/3]' : 'aspect-[4/3] sm:aspect-[16/11]'
+        compact ? 'aspect-[4/3]' : 'aspect-[3/4] max-h-[360px] sm:max-h-none sm:aspect-[16/11]'
       }`}
       style={{
         backgroundColor: '#0b0c0e',
@@ -100,7 +100,7 @@ export const WebcamPreview: React.FC<WebcamPreviewProps> = ({
         <div className="absolute inset-0 flex flex-col items-center justify-center bg-[radial-gradient(circle_at_50%_38%,#242830_0%,#111317_70%)]">
           <svg
             viewBox="0 0 200 220"
-            className="w-40 h-44 opacity-30"
+            className="w-36 h-40 sm:w-40 sm:h-44 opacity-30"
             aria-hidden="true"
           >
             <ellipse
@@ -131,11 +131,11 @@ export const WebcamPreview: React.FC<WebcamPreviewProps> = ({
         className="pointer-events-none absolute inset-0 flex items-center justify-center"
         style={{
           background:
-            'radial-gradient(ellipse 38% 58% at 50% 48%, transparent 56%, rgba(9, 10, 12, 0.62) 100%)',
+            'radial-gradient(ellipse 46% 58% at 50% 47%, transparent 56%, rgba(9, 10, 12, 0.62) 100%)',
         }}
       >
         <div
-          className="relative h-[66%] w-[44%] min-w-[144px] max-w-[210px] rounded-full border-2 transition-colors duration-200 overflow-hidden"
+          className="relative h-[62%] sm:h-[66%] aspect-[3/4] rounded-full border-2 transition-colors duration-200 overflow-hidden"
           style={{
             borderColor: ringColor,
             boxShadow: verified

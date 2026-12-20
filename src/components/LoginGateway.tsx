@@ -14,6 +14,7 @@ import {
 import { DEMO_ACCOUNTS } from '../data/seedData';
 import { useVeriRoll } from '../context/VeriRollContext';
 import { UserRole } from '../types/attendance';
+import { ResponsiveDrawer } from './ResponsiveDrawer';
 import { TopBar } from './TopBar';
 
 export const LoginGateway: React.FC = () => {
@@ -27,6 +28,7 @@ export const LoginGateway: React.FC = () => {
 
   const [selectedPortal, setSelectedPortal] = useState<UserRole | null>(null);
   const [infoModal, setInfoModal] = useState<'security' | 'help' | null>(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Student form state
   const [stuId, setStuId] = useState('');
@@ -155,8 +157,11 @@ export const LoginGateway: React.FC = () => {
   ];
 
   return (
-    <div className="min-h-screen flex flex-col">
+    <div className="min-h-dvh flex flex-col overflow-x-clip">
       <TopBar
+        onMenuClick={() => setMobileMenuOpen(true)}
+        menuLabel="Open portal navigation"
+        showMenuBelow="md"
         centerLinks={[
           { label: 'Portals', onClick: () => setSelectedPortal(null), active: !infoModal },
           {
@@ -172,7 +177,66 @@ export const LoginGateway: React.FC = () => {
         ]}
       />
 
-      <main className="relative flex-1 flex flex-col justify-center px-4 sm:px-6 lg:px-10 py-10 lg:py-16 overflow-hidden">
+      <ResponsiveDrawer
+        open={mobileMenuOpen}
+        onClose={() => setMobileMenuOpen(false)}
+        title="VeriRoll Portals"
+        subtitle="Fall 2026"
+      >
+        {[
+          {
+            label: 'All Login Portals',
+            action: () => {
+              setSelectedPortal(null);
+              setInfoModal(null);
+            },
+            active: !selectedPortal && !infoModal,
+          },
+          {
+            label: 'Student Login',
+            action: () => openPortal('student'),
+            active: selectedPortal === 'student',
+          },
+          {
+            label: 'Teacher Login',
+            action: () => openPortal('teacher'),
+            active: selectedPortal === 'teacher',
+          },
+          {
+            label: 'IT Login',
+            action: () => openPortal('it'),
+            active: selectedPortal === 'it',
+          },
+          {
+            label: 'Security Architecture',
+            action: () => setInfoModal('security'),
+            active: infoModal === 'security',
+          },
+          {
+            label: 'Access Help & Demo Logins',
+            action: () => setInfoModal('help'),
+            active: infoModal === 'help',
+          },
+        ].map((item) => (
+          <button
+            key={item.label}
+            type="button"
+            onClick={() => {
+              item.action();
+              setMobileMenuOpen(false);
+            }}
+            className="w-full min-h-[44px] px-3.5 rounded-lg flex items-center text-sm font-medium cursor-pointer transition-colors"
+            style={{
+              backgroundColor: item.active ? 'var(--accent-soft)' : 'transparent',
+              color: item.active ? 'var(--accent-text)' : 'var(--text-secondary)',
+            }}
+          >
+            {item.label}
+          </button>
+        ))}
+      </ResponsiveDrawer>
+
+      <main className="relative flex-1 flex flex-col justify-center px-4 sm:px-6 lg:px-10 py-8 sm:py-12 lg:py-16 pb-safe overflow-x-clip">
         {/* Subtle brushed architectural grid background */}
         <div
           className="pointer-events-none absolute inset-0 opacity-[0.28]"
@@ -215,14 +279,16 @@ export const LoginGateway: React.FC = () => {
                 </p>
               </div>
 
-              {/* Three Separate Login Portal Cards */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-5 items-stretch">
+              {/* Three Separate Login Portal Cards — symmetric 2-col tablet + 3-col desktop */}
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5 items-stretch">
                 {portals.map((portal) => {
                   const Icon = portal.icon;
                   return (
                     <article
                       key={portal.role}
-                      className="vr-surface vr-metallic-accent rounded-2xl p-6 sm:p-7 flex flex-col justify-between gap-8 transition-colors duration-200 hover:border-[var(--border-strong)]"
+                      className={`vr-surface vr-metallic-accent rounded-2xl p-5 sm:p-7 flex flex-col justify-between gap-6 sm:gap-8 transition-colors duration-200 hover:border-[var(--border-strong)] ${
+                        portal.role === 'it' ? 'md:col-span-2 lg:col-span-1' : ''
+                      }`}
                     >
                       <div className="space-y-5">
                         <div className="flex items-center justify-between">
@@ -940,14 +1006,15 @@ export const LoginGateway: React.FC = () => {
         </div>
       </main>
 
-      {/* Info Modal for Security Overview / Access Help */}
+      {/* Info Modal — Bottom Sheet on Phones, Centered Dialog on Tablet/Desktop */}
       {infoModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/60 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
         >
-          <div className="vr-surface rounded-2xl max-w-lg w-full p-6 space-y-5">
+          <div className="vr-surface rounded-t-2xl sm:rounded-2xl max-w-lg w-full max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-safe space-y-5">
+            <div className="sm:hidden w-10 h-1 rounded-full mx-auto -mt-1 mb-1" style={{ backgroundColor: 'var(--border-strong)' }} />
             <div className="flex items-center justify-between">
               <h3
                 className="font-display text-lg font-semibold"

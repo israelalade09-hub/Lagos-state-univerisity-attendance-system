@@ -15,7 +15,6 @@ export const RotatingQR: React.FC<RotatingQRProps> = ({
   token,
   secondsLeft,
   totalSeconds,
-  size = 240,
   courseCode,
   room,
 }) => {
@@ -29,11 +28,9 @@ export const RotatingQR: React.FC<RotatingQRProps> = ({
   const dashOffset = circumference * (1 - progress);
 
   return (
-    <div className="flex flex-col items-center">
-      <div
-        className="relative flex items-center justify-center"
-        style={{ width: size + 76, height: size + 76 }}
-      >
+    <div className="flex flex-col items-center w-full">
+      {/* Fluid square frame scales cleanly from 320px phones to wide lecture displays */}
+      <div className="relative flex items-center justify-center w-full max-w-[268px] sm:max-w-[312px] aspect-square mx-auto">
         {/* Precision SVG countdown ring */}
         <svg
           className="absolute inset-0 w-full h-full -rotate-90"
@@ -66,23 +63,21 @@ export const RotatingQR: React.FC<RotatingQRProps> = ({
 
         {/* Crisp white quiet-zone plate so projected QR scans reliably in both dark & light themes */}
         <div
-          className="relative rounded-2xl bg-white p-5 border shadow-sm"
+          className="relative w-[70%] aspect-square rounded-2xl bg-white p-3.5 sm:p-4 border shadow-sm flex items-center justify-center"
           style={{ borderColor: 'var(--border-strong)' }}
         >
           {token ? (
             <QRCodeSVG
               value={token.payload}
-              size={size - 16}
+              size={220}
               level="M"
               bgColor="#FFFFFF"
               fgColor="#111317"
               includeMargin={false}
+              style={{ width: '100%', height: '100%' }}
             />
           ) : (
-            <div
-              className="flex items-center justify-center text-sm text-zinc-500"
-              style={{ width: size - 16, height: size - 16 }}
-            >
+            <div className="flex items-center justify-center text-xs sm:text-sm text-zinc-500 text-center">
               No active session
             </div>
           )}
@@ -90,7 +85,7 @@ export const RotatingQR: React.FC<RotatingQRProps> = ({
       </div>
 
       {/* Unboxed quiet countdown metadata */}
-      <div className="mt-5 flex flex-col items-center gap-1.5 text-center">
+      <div className="mt-4 sm:mt-5 flex flex-col items-center gap-1.5 text-center px-2">
         <div className="flex items-center gap-2 text-sm">
           <span style={{ color: 'var(--text-secondary)' }}>
             Code refreshes in
@@ -105,7 +100,7 @@ export const RotatingQR: React.FC<RotatingQRProps> = ({
           </span>
         </div>
         <div
-          className="font-mono-tabular text-xs flex flex-wrap items-center justify-center gap-2"
+          className="font-mono-tabular text-[11px] sm:text-xs flex flex-wrap items-center justify-center gap-x-2 gap-y-1"
           style={{ color: 'var(--text-muted)' }}
         >
           <span>{token?.id ?? '—'}</span>

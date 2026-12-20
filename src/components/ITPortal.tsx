@@ -17,6 +17,7 @@ import {
 import { INITIAL_SYSTEM_SERVICES } from '../data/seedData';
 import { useVeriRoll } from '../context/VeriRollContext';
 import { AuditCategory, FraudFlagType, FraudSeverity } from '../types/attendance';
+import { ResponsiveDrawer } from './ResponsiveDrawer';
 import { TopBar } from './TopBar';
 
 type ITView = 'fraud' | 'rebind' | 'enrollments' | 'audit' | 'health' | 'settings';
@@ -45,6 +46,7 @@ export const ITPortal: React.FC = () => {
 
   const auth = state.authSession!;
   const [view, setView] = useState<ITView>('fraud');
+  const [drawerOpen, setDrawerOpen] = useState(false);
 
   // Fraud queue filters
   const [flagTypeFilter, setFlagTypeFilter] = useState<'all' | FraudFlagType>('all');
@@ -182,8 +184,13 @@ export const ITPortal: React.FC = () => {
   }, [state.policySettings.gracefulDegradationQrLocationOnly]);
 
   return (
-    <div className="min-h-screen flex flex-col">
-      <TopBar contextLabel={`IT Console · ${auth.name} (${auth.universityId})`} />
+    <div className="min-h-dvh flex flex-col overflow-x-clip">
+      <TopBar
+        contextLabel={`IT Console · ${auth.name} (${auth.universityId})`}
+        onMenuClick={() => setDrawerOpen(true)}
+        menuLabel="Open IT navigation"
+        showMenuBelow="lg"
+      />
 
       <div className="flex-1 flex flex-col lg:flex-row">
         {/* Desktop Sidebar */}
@@ -262,35 +269,55 @@ export const ITPortal: React.FC = () => {
           </div>
         </aside>
 
-        {/* Mobile Tabs */}
-        <div
-          className="lg:hidden flex items-center gap-1.5 p-2 border-b overflow-x-auto"
-          style={{
-            backgroundColor: 'var(--bg-surface)',
-            borderColor: 'var(--border-subtle)',
-          }}
+        {/* Slide-Out Drawer on Phones & Tablets (<lg) */}
+        <ResponsiveDrawer
+          open={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          title={auth.name}
+          subtitle="IT · MFA-verified session"
+          footer={
+            <div className="text-xs space-y-1 font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
+              <p>Audit entries: {state.auditLog.length}</p>
+              <p>QR TTL: {state.policySettings.qrRotationSeconds}s</p>
+            </div>
+          }
         >
           {navItems.map((item) => {
+            const Icon = item.icon;
             const active = view === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setView(item.id)}
-                className="h-9 px-3 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                onClick={() => {
+                  setView(item.id);
+                  setDrawerOpen(false);
+                }}
+                className="w-full min-h-[44px] px-3.5 rounded-lg flex items-center justify-between gap-2 text-sm font-medium transition-colors cursor-pointer"
                 style={{
-                  backgroundColor: active ? 'var(--accent)' : 'transparent',
-                  color: active ? 'var(--accent-ink)' : 'var(--text-secondary)',
+                  backgroundColor: active ? 'var(--accent-soft)' : 'transparent',
+                  color: active ? 'var(--accent-text)' : 'var(--text-secondary)',
                 }}
               >
-                {item.label}
+                <span className="flex items-center gap-3 min-w-0">
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </span>
+                {item.count !== undefined && item.count > 0 && (
+                  <span
+                    className="font-mono-tabular text-xs font-semibold shrink-0"
+                    style={{ color: 'var(--status-warn)' }}
+                  >
+                    {item.count}
+                  </span>
+                )}
               </button>
             );
           })}
-        </div>
+        </ResponsiveDrawer>
 
         {/* Main Viewport */}
-        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 lg:py-8 max-w-[1280px] w-full mx-auto space-y-6">
+        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-5 sm:py-6 lg:py-8 pb-safe max-w-[1280px] w-full mx-auto space-y-6">
           {/* 1. FRAUD QUEUE */}
           {view === 'fraud' && (
             <div className="space-y-6">
@@ -650,8 +677,87 @@ export const ITPortal: React.FC = () => {
                 />
               </div>
 
-              <div className="vr-surface rounded-2xl overflow-x-auto">
-                <table className="w-full text-sm border-collapse min-w-[740px]">
+              {/* Phone Stacked Enrollment Cards (<md) */}
+              <div className="md:hidden space-y-3">
+                {students.map((stu) => (
+                  <article key={stu.id} className="vr-surface rounded-2xl p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 space-y-0.5">
+                        <h3 className="font-display text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                          {stu.name}
+                        </h3>
+                        <p className="font-mono-tabular text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+                          {stu.universityId} · {stu.department}
+                        </p>
+                      </div>
+                      <span
+                        className="text-xs font-mono-tabular font-semibold shrink-0"
+                        style={{
+                          color:
+                            stu.embeddingStatus === 'active'
+                              ? 'var(--status-ok)'
+                              : stu.embeddingStatus === 'deleted'
+                              ? 'var(--status-err)'
+                              : 'var(--status-warn)',
+                        }}
+                      >
+                        {stu.embeddingStatus}
+                      </span>
+                    </div>
+
+                    <div
+                      className="pt-2.5 border-t grid grid-cols-2 gap-2 text-[11px] font-mono-tabular"
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                    >
+                      <div className="min-w-0">
+                        <div className="font-sans" style={{ color: 'var(--text-muted)' }}>Consent</div>
+                        <div className="truncate mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                          {stu.consentRecordId ?? '—'}
+                        </div>
+                      </div>
+                      <div className="min-w-0">
+                        <div className="font-sans" style={{ color: 'var(--text-muted)' }}>Device</div>
+                        <div className="truncate mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                          {stu.boundDeviceFingerprint ?? 'Unbound'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => resetEnrollment(stu.id)}
+                        className="flex-1 min-h-[40px] px-3 rounded-lg text-xs font-medium border cursor-pointer inline-flex items-center justify-center gap-1.5"
+                        style={{
+                          borderColor: 'var(--border-strong)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        Reset
+                      </button>
+                      {stu.embeddingStatus !== 'deleted' && (
+                        <button
+                          type="button"
+                          onClick={() => requestDataDeletion(stu.id)}
+                          className="flex-1 min-h-[40px] px-3 rounded-lg text-xs font-medium border cursor-pointer inline-flex items-center justify-center gap-1.5"
+                          style={{
+                            borderColor: 'var(--status-err)',
+                            color: 'var(--status-err)',
+                          }}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Purge
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                ))}
+              </div>
+
+              {/* Tablet & Desktop Table (md+) */}
+              <div className="hidden md:block vr-surface rounded-2xl overflow-x-auto">
+                <table className="w-full text-sm border-collapse min-w-[680px]">
                   <thead>
                     <tr
                       className="border-b text-xs text-left"
@@ -1089,7 +1195,7 @@ export const ITPortal: React.FC = () => {
                       step={ctrl.step}
                       value={ctrl.value}
                       onChange={(e) => ctrl.onChange(Number(e.target.value))}
-                      className="w-full accent-[#facc15] cursor-pointer"
+                      className="vr-slider w-full cursor-pointer"
                     />
                   </div>
                 ))}
@@ -1114,14 +1220,15 @@ export const ITPortal: React.FC = () => {
         </main>
       </div>
 
-      {/* BULK IMPORT CSV MODAL */}
+      {/* BULK IMPORT CSV MODAL (Bottom Sheet on Phones) */}
       {importOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm overflow-y-auto"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
         >
-          <div className="vr-surface rounded-2xl max-w-xl w-full p-6 space-y-4 my-auto">
+          <div className="vr-surface rounded-t-2xl sm:rounded-2xl max-w-xl w-full max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-safe space-y-4">
+            <div className="sm:hidden w-10 h-1 rounded-full mx-auto -mt-1" style={{ backgroundColor: 'var(--border-strong)' }} />
             <div className="flex items-center justify-between">
               <h3
                 className="font-display text-lg font-bold"
