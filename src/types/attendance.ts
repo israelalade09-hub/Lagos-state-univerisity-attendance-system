@@ -33,7 +33,7 @@ export interface DirectoryUser {
   previousDeviceId: string | null;
   accessibilityFallback: boolean;
   assignedCourseCodes?: string[];
-  passwordDemo: string;
+  passwordDemo?: string;
 }
 
 export type SessionStatus =

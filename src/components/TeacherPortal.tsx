@@ -14,6 +14,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { api } from '../lib/api';
 import { useVeriRoll } from '../context/VeriRollContext';
 import { CourseSession, DirectoryUser } from '../types/attendance';
 import { RotatingQR } from './RotatingQR';
@@ -186,55 +187,23 @@ export const TeacherPortal: React.FC = () => {
     setInspectStudent(null);
   };
 
-  const handleExportCSV = () => {
-    const header = [
-      'Session ID',
-      'Course',
-      'Section',
-      'Date',
-      'Status',
-      'Enrolled',
-      'Present / Verified',
-      'Flagged',
-      'Attendance % (excl. cancelled)',
-      'Cancellation Reason',
-    ];
-    const lines = reportSessions.map((ses) => {
-      const recs = state.attendance.filter((a) => a.sessionId === ses.id);
-      const present = recs.filter(
-        (a) =>
-          a.status === 'present' ||
-          a.status === 'manual_override' ||
-          a.status === 'manual_verification'
-      ).length;
-      const flagged = recs.filter((a) => a.status === 'flagged').length;
-      const rate =
-        ses.status === 'cancelled'
-          ? 'EXCLUDED'
-          : ses.enrolledStudentIds.length > 0
-          ? `${Math.round((present / ses.enrolledStudentIds.length) * 100)}%`
-          : '0%';
-      return [
-        ses.id,
-        ses.courseCode,
-        ses.section,
-        formatShortDate(ses.scheduledStart),
-        ses.status,
-        String(ses.enrolledStudentIds.length),
-        String(present),
-        String(flagged),
-        rate,
-        `"${(ses.cancellationReason ?? '').replace(/"/g, '""')}"`,
-      ].join(',');
-    });
-    const csv = [header.join(','), ...lines].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `veriroll-report-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const handleExportCSV = async () => {
+    const courseToExport =
+      selectedCourseFilter !== 'all'
+        ? selectedCourseFilter
+        : teacherSessions[0]?.courseCode ?? 'CS 301';
+    try {
+      const csv = await api.exportCourseCsv(courseToExport);
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `veriroll-${courseToExport.replace(/\s+/g, '_')}-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      // Errors surfaced via API/toast if needed
+    }
   };
 
   const navItems: Array<{ id: TeacherView; label: string; icon: React.FC<{ className?: string }> }> = [

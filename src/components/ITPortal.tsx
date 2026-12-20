@@ -34,6 +34,8 @@ function formatStamp(iso: string): string {
 export const ITPortal: React.FC = () => {
   const {
     state,
+    chainStatus,
+    adminHealth,
     resolveFraudFlag,
     decideRebindRequest,
     resetEnrollment,
@@ -42,6 +44,8 @@ export const ITPortal: React.FC = () => {
     updatePolicySettings,
     toggleGracefulDegradation,
     toggleDeviceBinding,
+    verifyAuditChain,
+    refreshAdminHealth,
   } = useVeriRoll();
 
   const auth = state.authSession!;
@@ -168,6 +172,9 @@ export const ITPortal: React.FC = () => {
   };
 
   const serviceRows = useMemo(() => {
+    if (adminHealth?.services?.length) {
+      return adminHealth.services;
+    }
     return INITIAL_SYSTEM_SERVICES.map((srv) => {
       if (
         srv.id === 'srv-face' &&
@@ -181,7 +188,7 @@ export const ITPortal: React.FC = () => {
       }
       return srv;
     });
-  }, [state.policySettings.gracefulDegradationQrLocationOnly]);
+  }, [adminHealth, state.policySettings.gracefulDegradationQrLocationOnly]);
 
   return (
     <div className="min-h-dvh flex flex-col overflow-x-clip">
@@ -898,6 +905,50 @@ export const ITPortal: React.FC = () => {
                 </div>
               </div>
 
+              {/* SHA-256 Hash-Chain Integrity Bar */}
+              <div
+                className="vr-surface rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border"
+                style={{
+                  borderColor:
+                    chainStatus && !chainStatus.valid
+                      ? 'var(--status-err)'
+                      : 'var(--border-subtle)',
+                }}
+              >
+                <div className="space-y-0.5 min-w-0">
+                  <div className="flex items-center gap-2 text-sm font-semibold">
+                    {chainStatus && !chainStatus.valid ? (
+                      <AlertTriangle className="w-4 h-4 shrink-0" style={{ color: 'var(--status-err)' }} />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4 shrink-0" style={{ color: 'var(--status-ok)' }} />
+                    )}
+                    <span style={{ color: 'var(--text-primary)' }}>
+                      {chainStatus
+                        ? chainStatus.valid
+                          ? `Hash chain intact (${chainStatus.verifiedCount} records verified)`
+                          : `Integrity mismatch at ${chainStatus.brokenAtId}`
+                        : 'SHA-256 hash-chained audit ledger'}
+                    </span>
+                  </div>
+                  <p className="text-xs font-mono-tabular truncate pl-6" style={{ color: 'var(--text-muted)' }}>
+                    {chainStatus ? `Head hash: ${chainStatus.headHash.slice(0, 24)}…` : 'Click verify to recompute every link from GENESIS.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void verifyAuditChain()}
+                  className="h-9 px-3.5 rounded-lg text-xs font-semibold border cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+                  style={{
+                    backgroundColor: 'var(--bg-surface-alt)',
+                    borderColor: 'var(--border-strong)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Verify Hash Chain
+                </button>
+              </div>
+
               <div className="vr-surface rounded-2xl divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
                 {filteredAudit.map((entry) => (
                   <div
@@ -1066,6 +1117,23 @@ export const ITPortal: React.FC = () => {
               </div>
 
               {/* Service Health Table */}
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                  Backend service telemetry
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => void refreshAdminHealth()}
+                  className="h-8 px-3 rounded-lg text-xs font-medium border cursor-pointer inline-flex items-center gap-1.5"
+                  style={{
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Refresh metrics
+                </button>
+              </div>
               <div className="vr-surface rounded-2xl divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
                 {serviceRows.map((srv) => (
                   <div
@@ -1118,6 +1186,34 @@ export const ITPortal: React.FC = () => {
                   </div>
                 ))}
               </div>
+
+              {/* Active Backend Security Safeguards */}
+              {adminHealth?.safeguards && (
+                <div className="vr-surface rounded-2xl p-5 sm:p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="font-display text-base font-bold" style={{ color: 'var(--text-primary)' }}>
+                      Enforced backend safeguards
+                    </h2>
+                    <span className="text-xs font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
+                      IT auth: {adminHealth.metrics.itUsingEnvOverride ? 'env secret override' : 'scrypt claimed hash'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+                    {adminHealth.safeguards.map((sg) => (
+                      <div
+                        key={sg.id}
+                        className="vr-surface-alt rounded-xl px-3.5 py-2.5 flex items-center gap-2.5"
+                      >
+                        <CheckCircle2
+                          className="w-3.5 h-3.5 shrink-0"
+                          style={{ color: sg.active ? 'var(--status-ok)' : 'var(--status-warn)' }}
+                        />
+                        <span style={{ color: 'var(--text-primary)' }}>{sg.label}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

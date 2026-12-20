@@ -26,13 +26,10 @@ export const DEMO_ACCOUNTS = {
     email: 'elena.vance@university.edu',
     universityId: 'FAC-0114',
     password: 'faculty-demo',
-    mfaCode: '123456',
   },
   it: {
     email: 'marcus.cole@university.edu',
     universityId: 'IT-0009',
-    password: 'secops-demo',
-    mfaCode: '654321',
   },
 };
 
@@ -197,7 +194,6 @@ export const INITIAL_USERS: DirectoryUser[] = [
     deviceLabel: null,
     previousDeviceId: null,
     accessibilityFallback: false,
-    passwordDemo: 'secops-demo',
   },
 ];
 

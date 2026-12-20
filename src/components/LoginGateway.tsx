@@ -20,9 +20,15 @@ import { TopBar } from './TopBar';
 export const LoginGateway: React.FC = () => {
   const {
     state,
+    itSetupRequired,
+    itUsingEnvOverride,
+    setupITAdmin,
     loginStudent,
-    loginTeacher,
-    loginIT,
+    loginTeacherSSO,
+    startTeacherMFA,
+    verifyTeacherMFA,
+    startITMFA,
+    verifyITMFA,
     resetITLockout,
   } = useVeriRoll();
 
@@ -35,20 +41,30 @@ export const LoginGateway: React.FC = () => {
   const [stuPass, setStuPass] = useState('');
   const [simulateNewDevice, setSimulateNewDevice] = useState(false);
   const [stuError, setStuError] = useState('');
+  const [stuBusy, setStuBusy] = useState(false);
 
   // Teacher form state
   const [teaEmail, setTeaEmail] = useState('');
   const [teaPass, setTeaPass] = useState('');
   const [teaStep, setTeaStep] = useState<'credentials' | 'mfa'>('credentials');
+  const [teaChallengeId, setTeaChallengeId] = useState('');
+  const [teaPreviewCode, setTeaPreviewCode] = useState('');
   const [teaMfa, setTeaMfa] = useState('');
   const [teaError, setTeaError] = useState('');
+  const [teaBusy, setTeaBusy] = useState(false);
 
-  // IT form state
+  // IT form & first-run claim state
+  const [itSetupPass, setItSetupPass] = useState('');
+  const [itSetupConfirm, setItSetupConfirm] = useState('');
+  const [itSetupError, setItSetupError] = useState('');
   const [itEmail, setItEmail] = useState('');
   const [itPass, setItPass] = useState('');
   const [itStep, setItStep] = useState<'credentials' | 'mfa'>('credentials');
+  const [itChallengeId, setItChallengeId] = useState('');
+  const [itPreviewCode, setItPreviewCode] = useState('');
   const [itMfa, setItMfa] = useState('');
   const [itError, setItError] = useState('');
+  const [itBusy, setItBusy] = useState(false);
 
   const isLocked = Boolean(
     state.itLockout.lockedUntil && Date.now() < state.itLockout.lockedUntil
@@ -59,47 +75,80 @@ export const LoginGateway: React.FC = () => {
     setStuError('');
     setTeaError('');
     setItError('');
+    setItSetupError('');
     setTeaStep('credentials');
     setItStep('credentials');
+    setTeaMfa('');
+    setItMfa('');
+    setTeaChallengeId('');
+    setTeaPreviewCode('');
+    setItChallengeId('');
+    setItPreviewCode('');
   };
 
-  const handleStudentSubmit = (e: React.FormEvent) => {
+  const handleStudentSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = loginStudent(stuId, stuPass, simulateNewDevice);
+    setStuBusy(true);
+    setStuError('');
+    const res = await loginStudent(stuId, stuPass, simulateNewDevice);
+    setStuBusy(false);
     if (!res.ok) setStuError(res.error ?? 'Sign-in failed.');
   };
 
-  const handleTeacherCreds = (e: React.FormEvent) => {
+  const handleTeacherCreds = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!teaEmail.trim() || !teaPass.trim()) {
       setTeaError('Enter your faculty email and password.');
       return;
     }
+    setTeaBusy(true);
     setTeaError('');
+    const res = await startTeacherMFA(teaEmail, teaPass);
+    setTeaBusy(false);
+    if (!res.ok || !res.challenge) {
+      setTeaError(res.error ?? 'Invalid faculty credentials.');
+      return;
+    }
+    setTeaChallengeId(res.challenge.challengeId);
+    setTeaPreviewCode(res.challenge.previewCode);
+    setTeaMfa('');
     setTeaStep('mfa');
   };
 
-  const handleTeacherMfa = (e: React.FormEvent) => {
+  const handleTeacherMfa = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (teaMfa.trim() !== DEMO_ACCOUNTS.teacher.mfaCode) {
-      setTeaError(`Enter demo MFA code ${DEMO_ACCOUNTS.teacher.mfaCode}.`);
-      return;
-    }
-    const res = loginTeacher(teaEmail, teaPass, 'teacher_password_mfa', true);
-    if (!res.ok) setTeaError(res.error ?? 'Sign-in failed.');
+    setTeaBusy(true);
+    setTeaError('');
+    const res = await verifyTeacherMFA(teaChallengeId, teaMfa);
+    setTeaBusy(false);
+    if (!res.ok) setTeaError(res.error ?? 'MFA verification failed.');
   };
 
-  const handleTeacherSSO = () => {
-    const res = loginTeacher(
-      DEMO_ACCOUNTS.teacher.email,
-      DEMO_ACCOUNTS.teacher.password,
-      'teacher_sso',
-      false
-    );
+  const handleTeacherSSO = async () => {
+    setTeaBusy(true);
+    setTeaError('');
+    const res = await loginTeacherSSO(DEMO_ACCOUNTS.teacher.email);
+    setTeaBusy(false);
     if (!res.ok) setTeaError(res.error ?? 'SSO sign-in failed.');
   };
 
-  const handleITCreds = (e: React.FormEvent) => {
+  const handleITSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setItBusy(true);
+    setItSetupError('');
+    const res = await setupITAdmin(itSetupPass, itSetupConfirm);
+    setItBusy(false);
+    if (!res.ok) {
+      setItSetupError(res.error ?? 'Unable to set IT password.');
+      return;
+    }
+    setItEmail(DEMO_ACCOUNTS.it.email);
+    setItPass(itSetupPass);
+    setItSetupPass('');
+    setItSetupConfirm('');
+  };
+
+  const handleITCreds = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isLocked) {
       setItError('IT login temporarily locked after repeated failures.');
@@ -109,13 +158,26 @@ export const LoginGateway: React.FC = () => {
       setItError('Enter your IT staff email and password.');
       return;
     }
+    setItBusy(true);
     setItError('');
+    const res = await startITMFA(itEmail, itPass);
+    setItBusy(false);
+    if (!res.ok || !res.challenge) {
+      setItError(res.error ?? 'Invalid IT credentials.');
+      return;
+    }
+    setItChallengeId(res.challenge.challengeId);
+    setItPreviewCode(res.challenge.previewCode);
+    setItMfa('');
     setItStep('mfa');
   };
 
-  const handleITMfa = (e: React.FormEvent) => {
+  const handleITMfa = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = loginIT(itEmail, itPass, itMfa);
+    setItBusy(true);
+    setItError('');
+    const res = await verifyITMFA(itChallengeId, itMfa);
+    setItBusy(false);
     if (!res.ok) setItError(res.error ?? 'Verification failed.');
   };
 
@@ -598,10 +660,11 @@ export const LoginGateway: React.FC = () => {
 
                     <button
                       type="submit"
-                      className="vr-btn-primary w-full h-12 rounded-xl text-sm cursor-pointer inline-flex items-center justify-center gap-2"
+                      disabled={stuBusy}
+                      className="vr-btn-primary w-full h-12 rounded-xl text-sm cursor-pointer inline-flex items-center justify-center gap-2 disabled:opacity-60"
                     >
                       <UserCheck className="w-4 h-4" />
-                      Sign in as Student
+                      {stuBusy ? 'Verifying...' : 'Sign in as Student'}
                     </button>
 
                     <p
@@ -745,8 +808,16 @@ export const LoginGateway: React.FC = () => {
                             className="text-sm"
                             style={{ color: 'var(--text-secondary)' }}
                           >
-                            Enter the 6-digit authenticator code for {teaEmail}.
-                            Demo code: <span className="font-mono-tabular font-semibold">{DEMO_ACCOUNTS.teacher.mfaCode}</span>
+                            Enter the 6-digit single-use verification code issued for {teaEmail}.
+                            {teaPreviewCode && (
+                              <>
+                                {' '}
+                                Preview code:{' '}
+                                <span className="font-mono-tabular font-semibold" style={{ color: 'var(--accent-text)' }}>
+                                  {teaPreviewCode}
+                                </span>
+                              </>
+                            )}
                           </p>
                         </div>
                         <input
@@ -835,7 +906,76 @@ export const LoginGateway: React.FC = () => {
                       </div>
                     )}
 
-                    {itStep === 'credentials' ? (
+                    {itSetupRequired ? (
+                      <form onSubmit={handleITSetup} className="space-y-5">
+                        <div className="space-y-1.5">
+                          <h2
+                            className="font-display text-lg font-semibold"
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            Set initial IT admin password
+                          </h2>
+                          <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                            First-time setup for <span className="font-mono-tabular">{DEMO_ACCOUNTS.it.email}</span>.
+                            This password is hashed with scrypt and locks setup once saved. For deployed environments, you can also set <span className="font-mono-tabular">IT_ADMIN_PASSWORD</span> in Settings → Secrets.
+                          </p>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label htmlFor="it-setup-pass" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                            New IT password (min 8 characters)
+                          </label>
+                          <input
+                            id="it-setup-pass"
+                            type="password"
+                            value={itSetupPass}
+                            onChange={(e) => setItSetupPass(e.target.value)}
+                            placeholder="Create a strong password"
+                            className="w-full h-11 px-3.5 rounded-xl text-sm border"
+                            style={{
+                              backgroundColor: 'var(--bg-surface-alt)',
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--text-primary)',
+                            }}
+                          />
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label htmlFor="it-setup-confirm" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                            Confirm password
+                          </label>
+                          <input
+                            id="it-setup-confirm"
+                            type="password"
+                            value={itSetupConfirm}
+                            onChange={(e) => setItSetupConfirm(e.target.value)}
+                            placeholder="Repeat password"
+                            className="w-full h-11 px-3.5 rounded-xl text-sm border"
+                            style={{
+                              backgroundColor: 'var(--bg-surface-alt)',
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--text-primary)',
+                            }}
+                          />
+                        </div>
+
+                        {itSetupError && (
+                          <p className="text-xs flex items-center gap-2 font-medium" style={{ color: 'var(--status-err)' }}>
+                            <AlertCircle className="w-4 h-4 shrink-0" />
+                            {itSetupError}
+                          </p>
+                        )}
+
+                        <button
+                          type="submit"
+                          disabled={itBusy}
+                          className="vr-btn-primary w-full h-12 rounded-xl text-sm cursor-pointer inline-flex items-center justify-center gap-2 disabled:opacity-60"
+                        >
+                          <ShieldCheck className="w-4 h-4" />
+                          {itBusy ? 'Saving...' : 'Save IT admin password'}
+                        </button>
+                      </form>
+                    ) : itStep === 'credentials' ? (
                       <form onSubmit={handleITCreds} className="space-y-5">
                         <div className="flex items-center justify-between gap-3">
                           <h2
@@ -848,13 +988,12 @@ export const LoginGateway: React.FC = () => {
                             type="button"
                             onClick={() => {
                               setItEmail(DEMO_ACCOUNTS.it.email);
-                              setItPass(DEMO_ACCOUNTS.it.password);
                               setItError('');
                             }}
                             className="text-xs font-semibold cursor-pointer whitespace-nowrap"
                             style={{ color: 'var(--accent-text)' }}
                           >
-                            Fill demo credentials
+                            Fill staff email
                           </button>
                         </div>
 
@@ -894,7 +1033,7 @@ export const LoginGateway: React.FC = () => {
                             type="password"
                             value={itPass}
                             onChange={(e) => setItPass(e.target.value)}
-                            placeholder="Enter elevated password"
+                            placeholder="Enter IT password"
                             className="w-full h-11 px-3.5 rounded-xl text-sm border"
                             style={{
                               backgroundColor: 'var(--bg-surface-alt)',
@@ -916,18 +1055,18 @@ export const LoginGateway: React.FC = () => {
 
                         <button
                           type="submit"
-                          disabled={isLocked}
-                          className="vr-btn-primary w-full h-12 rounded-xl text-sm cursor-pointer inline-flex items-center justify-center gap-2"
+                          disabled={isLocked || itBusy}
+                          className="vr-btn-primary w-full h-12 rounded-xl text-sm cursor-pointer inline-flex items-center justify-center gap-2 disabled:opacity-60"
                         >
                           <Lock className="w-4 h-4" />
-                          Continue to mandatory MFA
+                          {itBusy ? 'Checking...' : 'Continue to mandatory MFA'}
                         </button>
 
                         <p
                           className="text-xs font-mono-tabular"
                           style={{ color: 'var(--text-muted)' }}
                         >
-                          Demo: {DEMO_ACCOUNTS.it.email} · MFA {DEMO_ACCOUNTS.it.mfaCode}
+                          Staff account: {DEMO_ACCOUNTS.it.email} · {itUsingEnvOverride ? 'Managed via secret' : 'Claimed scrypt hash'}
                         </p>
                       </form>
                     ) : (
@@ -937,17 +1076,24 @@ export const LoginGateway: React.FC = () => {
                             className="font-display text-lg font-semibold"
                             style={{ color: 'var(--text-primary)' }}
                           >
-                            Mandatory hardware / TOTP MFA
+                            Mandatory single-use MFA
                           </h2>
                           <p
                             className="text-sm"
                             style={{ color: 'var(--text-secondary)' }}
                           >
-                            IT operations require a second factor. Demo code:{' '}
-                            <span className="font-mono-tabular font-semibold">
-                              {DEMO_ACCOUNTS.it.mfaCode}
-                            </span>
-                            . Submitting a wrong code tests lockout protection.
+                            Enter the 6-digit code generated for this session.
+                            {itPreviewCode && (
+                              <>
+                                {' '}
+                                Preview code:{' '}
+                                <span className="font-mono-tabular font-semibold" style={{ color: 'var(--accent-text)' }}>
+                                  {itPreviewCode}
+                                </span>
+                                .
+                              </>
+                            )}{' '}
+                            Incorrect codes trigger automatic lockout after 4 attempts.
                           </p>
                         </div>
 
@@ -990,10 +1136,10 @@ export const LoginGateway: React.FC = () => {
                           </button>
                           <button
                             type="submit"
-                            disabled={isLocked}
-                            className="vr-btn-primary flex-1 h-11 rounded-xl text-sm cursor-pointer"
+                            disabled={isLocked || itBusy}
+                            className="vr-btn-primary flex-1 h-11 rounded-xl text-sm cursor-pointer disabled:opacity-60"
                           >
-                            Verify & enter IT Console
+                            {itBusy ? 'Verifying...' : 'Verify & enter IT Console'}
                           </button>
                         </div>
                       </form>
@@ -1074,7 +1220,7 @@ export const LoginGateway: React.FC = () => {
                     Teacher Login (or 1-click SSO)
                   </div>
                   <div style={{ color: 'var(--text-secondary)' }}>
-                    {DEMO_ACCOUNTS.teacher.email} / {DEMO_ACCOUNTS.teacher.password} · MFA {DEMO_ACCOUNTS.teacher.mfaCode}
+                    {DEMO_ACCOUNTS.teacher.email} / {DEMO_ACCOUNTS.teacher.password} · server MFA code
                   </div>
                 </div>
                 <div className="vr-surface-alt rounded-xl p-3.5 space-y-1">
@@ -1085,7 +1231,7 @@ export const LoginGateway: React.FC = () => {
                     IT Login (mandatory MFA)
                   </div>
                   <div style={{ color: 'var(--text-secondary)' }}>
-                    {DEMO_ACCOUNTS.it.email} / {DEMO_ACCOUNTS.it.password} · MFA {DEMO_ACCOUNTS.it.mfaCode}
+                    {DEMO_ACCOUNTS.it.email} · {itSetupRequired ? 'Set password on first sign-in' : 'Configured password + server MFA'}
                   </div>
                 </div>
               </div>

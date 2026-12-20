@@ -1,0 +1,369 @@
+import type {
+  AttendanceRecord,
+  AuditEntry,
+  AuthSession,
+  CourseSession,
+  DeviceRebindRequest,
+  DirectoryUser,
+  FraudFlag,
+  ITLockoutState,
+  PolicySettings,
+  QRToken,
+  ReverifyPrompt,
+  ServiceHealthItem,
+} from '../types/attendance';
+
+// Auth Bearer token lives strictly in JS memory (never localStorage/sessionStorage)
+let authToken: string | null = null;
+
+export function setAuthToken(token: string | null): void {
+  authToken = token;
+}
+
+export function getAuthToken(): string | null {
+  return authToken;
+}
+
+export class ApiError extends Error {
+  status: number;
+  data: Record<string, unknown>;
+  constructor(message: string, status: number, data: Record<string, unknown> = {}) {
+    super(message);
+    this.status = status;
+    this.data = data;
+  }
+}
+
+async function request<T>(
+  path: string,
+  options: RequestInit = {}
+): Promise<T> {
+  const headers = new Headers(options.headers);
+  if (!headers.has('Content-Type') && options.body && typeof options.body === 'string') {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (authToken) {
+    headers.set('Authorization', `Bearer ${authToken}`);
+  }
+
+  const res = await fetch(`/api${path}`, {
+    ...options,
+    headers,
+  });
+
+  const isJson = res.headers.get('content-type')?.includes('application/json');
+  if (!res.ok) {
+    const errBody = isJson ? ((await res.json()) as Record<string, unknown>) : {};
+    throw new ApiError(
+      typeof errBody.error === 'string' ? errBody.error : `Request failed (${res.status})`,
+      res.status,
+      errBody
+    );
+  }
+  return (isJson ? await res.json() : await res.text()) as T;
+}
+
+export interface AuthStatusResponse {
+  itSetupRequired: boolean;
+  itUsingEnvOverride: boolean;
+  itLockout: ITLockoutState;
+}
+
+export interface MFAChallengeResponse {
+  mfaRequired: true;
+  challengeId: string;
+  expiresAt: number;
+  previewCode: string;
+  email: string;
+}
+
+export interface AuthSuccessResponse {
+  token: string;
+  authSession: AuthSession;
+  user: DirectoryUser;
+  redirectToRebind?: boolean;
+  itLockout?: ITLockoutState;
+}
+
+export interface AuditChainStatus {
+  valid: boolean;
+  verifiedCount: number;
+  brokenAtId: string | null;
+  headHash: string;
+}
+
+export interface BootstrapResponse {
+  authSession: AuthSession;
+  users: DirectoryUser[];
+  sessions: CourseSession[];
+  attendance: AttendanceRecord[];
+  fraudFlags: FraudFlag[];
+  rebindRequests: DeviceRebindRequest[];
+  auditLog: AuditEntry[];
+  policySettings: PolicySettings;
+  reverifyPrompt: ReverifyPrompt | null;
+  qrToken: QRToken | null;
+  chainStatus: AuditChainStatus | null;
+}
+
+export interface AdminHealthResponse {
+  services: ServiceHealthItem[];
+  metrics: {
+    queueDepth: number;
+    processedWrites: number;
+    totalRequests: number;
+    errorRatePct: number;
+    itUsingEnvOverride: boolean;
+    auditChainValid: boolean;
+    auditVerifiedCount: number;
+  };
+  safeguards: Array<{ id: string; label: string; active: boolean }>;
+}
+
+// Deterministic client-side normalized numeric embedding (no raw photos transmitted)
+export function makeEmbeddingVector(seed: number): number[] {
+  const vec: number[] = [];
+  for (let i = 0; i < 16; i++) {
+    vec.push(Math.sin(seed * (i + 1) * 1.13));
+  }
+  const norm = Math.sqrt(vec.reduce((acc, v) => acc + v * v, 0)) || 1;
+  return vec.map((v) => Number((v / norm).toFixed(5)));
+}
+
+export const STUDENT_SEED_BY_ID: Record<string, number> = {
+  'u-stu-1': 11,
+  'u-stu-2': 23,
+  'u-stu-3': 37,
+  'u-stu-4': 41,
+  'u-stu-5': 53,
+  'u-stu-7': 67,
+};
+
+export const api = {
+  getAuthStatus: () => request<AuthStatusResponse>('/auth/status'),
+
+  setupITAdmin: (password: string, confirmPassword: string) =>
+    request<{ ok: boolean; message: string }>('/auth/it/setup', {
+      method: 'POST',
+      body: JSON.stringify({ password, confirmPassword }),
+    }),
+
+  loginStudent: (
+    identifier: string,
+    password: string,
+    deviceFingerprint: string,
+    simulateUnrecognizedDevice: boolean
+  ) =>
+    request<AuthSuccessResponse>('/auth/student/login', {
+      method: 'POST',
+      body: JSON.stringify({ identifier, password, deviceFingerprint, simulateUnrecognizedDevice }),
+    }),
+
+  loginTeacherSSO: (email: string) =>
+    request<AuthSuccessResponse>('/auth/teacher/sso', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
+
+  loginTeacherCreds: (email: string, password: string) =>
+    request<MFAChallengeResponse>('/auth/teacher/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    }),
+
+  verifyTeacherMFA: (challengeId: string, code: string) =>
+    request<AuthSuccessResponse>('/auth/teacher/mfa', {
+      method: 'POST',
+      body: JSON.stringify({ challengeId, code }),
+    }),
+
+  loginITCreds: (email: string, password: string) =>
+    request<MFAChallengeResponse>('/auth/it/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    }),
+
+  verifyITMFA: (challengeId: string, code: string) =>
+    request<AuthSuccessResponse>('/auth/it/mfa', {
+      method: 'POST',
+      body: JSON.stringify({ challengeId, code }),
+    }),
+
+  logout: () =>
+    request<{ ok: boolean }>('/auth/logout', { method: 'POST' }),
+
+  bootstrap: () => request<BootstrapResponse>('/bootstrap'),
+
+  // Student Enrollment & Data Deletion
+  enroll: (embedding: number[], deviceLabel: string, deviceFingerprint: string) =>
+    request<{ ok: boolean; user: DirectoryUser; consentRecordId: string }>('/enroll', {
+      method: 'POST',
+      body: JSON.stringify({
+        consentAccepted: true,
+        embedding,
+        deviceLabel,
+        deviceFingerprint,
+      }),
+    }),
+
+  deleteMyEnrollment: () =>
+    request<{ ok: boolean; user: DirectoryUser }>('/enroll/me', { method: 'DELETE' }),
+
+  // Sessions & QR (Teacher / IT)
+  startSession: (sessionId: string) =>
+    request<{ session: CourseSession; qrToken: QRToken | null }>('/sessions', {
+      method: 'POST',
+      body: JSON.stringify({ sessionId }),
+    }),
+
+  endSession: (sessionId: string) =>
+    request<{ session: CourseSession }>(`/sessions/${encodeURIComponent(sessionId)}/end`, {
+      method: 'POST',
+    }),
+
+  cancelSession: (sessionId: string, reason: string, singleOccurrenceOnly: boolean) =>
+    request<{ session: CourseSession }>(`/sessions/${encodeURIComponent(sessionId)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ reason, singleOccurrenceOnly }),
+    }),
+
+  getSessionQR: (sessionId: string) =>
+    request<{ qrToken: QRToken | null }>(`/sessions/${encodeURIComponent(sessionId)}/qr`),
+
+  // Server-enforced step-order check-in pipeline
+  startCheckInChallenge: (sessionId: string) =>
+    request<{ flowId: string; expiresAt: number; degradedMode: boolean; beaconUuid: string; room: string }>(
+      '/checkin/challenge',
+      { method: 'POST', body: JSON.stringify({ sessionId }) }
+    ),
+
+  verifyCheckInFace: (flowId: string, embedding?: number[], simulateFail = false) =>
+    request<{ ok: boolean; faceScore: number | null; threshold?: number; degradedMode: boolean }>(
+      '/checkin/face',
+      { method: 'POST', body: JSON.stringify({ flowId, embedding, simulateFail }) }
+    ),
+
+  verifyCheckInQR: (flowId: string, opts: { qrPayload?: string; useActiveProjectorToken?: boolean; simulateReplay?: boolean }) =>
+    request<{ ok: boolean; qrTokenId: string }>('/checkin/qr', {
+      method: 'POST',
+      body: JSON.stringify({ flowId, ...opts }),
+    }),
+
+  verifyCheckInLocation: (flowId: string, beaconUuid: string | null) =>
+    request<{ ok: boolean; method: string; distanceMeters: number }>('/checkin/location', {
+      method: 'POST',
+      body: JSON.stringify({ flowId, beaconUuid }),
+    }),
+
+  finalizeCheckIn: (flowId: string, deviceFingerprint: string, simulateDeviceMismatch = false) =>
+    request<{ ok: boolean; queued: boolean; record: AttendanceRecord }>('/checkin', {
+      method: 'POST',
+      body: JSON.stringify({ flowId, deviceFingerprint, simulateDeviceMismatch }),
+    }),
+
+  requestManualVerification: (sessionId: string, note: string) =>
+    request<{ ok: boolean; record: AttendanceRecord }>('/checkin/manual-verification', {
+      method: 'POST',
+      body: JSON.stringify({ sessionId, note }),
+    }),
+
+  // Random Mid-Session Re-Verification
+  triggerReverify: (sessionId: string) =>
+    request<{ reverifyPrompt: ReverifyPrompt }>('/checkin/reverify/trigger', {
+      method: 'POST',
+      body: JSON.stringify({ sessionId }),
+    }),
+
+  respondReverify: (confirmed: boolean) =>
+    request<{ ok: boolean; flagged?: boolean; reverifyPrompt: ReverifyPrompt }>('/checkin/reverify', {
+      method: 'POST',
+      body: JSON.stringify({ confirmed }),
+    }),
+
+  // Device Re-Bind
+  requestRebindOTP: () =>
+    request<{ challengeId: string; expiresAt: number; previewCode: string; email: string }>(
+      '/device/rebind/otp',
+      { method: 'POST' }
+    ),
+
+  submitRebindRequest: (payload: {
+    newDeviceLabel: string;
+    deviceFingerprint: string;
+    method: 'face_plus_otp' | 'admin_manual';
+    failedFaceAttempts: number;
+    challengeId?: string;
+    otpCode?: string;
+  }) =>
+    request<{ ok: boolean; approved: boolean; request: DeviceRebindRequest; user: DirectoryUser }>(
+      '/device/rebind-request',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  // Teacher Overrides & CSV Export
+  overrideAttendance: (
+    sessionId: string,
+    studentId: string,
+    status: 'present' | 'absent' | 'manual_override' | 'flagged',
+    reason: string,
+    escalateToIT: boolean
+  ) =>
+    request<{ ok: boolean; record: AttendanceRecord }>(
+      `/attendance/${encodeURIComponent(sessionId)}/override`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ sessionId, studentId, status, reason, escalateToIT }),
+      }
+    ),
+
+  exportCourseCsv: async (courseCode: string): Promise<string> => {
+    const res = await fetch(`/api/reports/course/${encodeURIComponent(courseCode)}/export`, {
+      headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
+    });
+    if (!res.ok) {
+      throw new ApiError('Unable to export CSV report.', res.status);
+    }
+    return res.text();
+  },
+
+  // IT Admin Actions
+  resolveFraudFlag: (flagId: string, resolution: 'resolved' | 'escalated' | 'dismissed', note: string) =>
+    request<{ ok: boolean; flag: FraudFlag }>(
+      `/admin/fraud-queue/${encodeURIComponent(flagId)}/resolve`,
+      { method: 'POST', body: JSON.stringify({ resolution, note }) }
+    ),
+
+  decideRebindRequest: (requestId: string, decision: 'approved' | 'rejected') =>
+    request<{ ok: boolean; request: DeviceRebindRequest }>(
+      `/device/rebind-request/${encodeURIComponent(requestId)}/decide`,
+      { method: 'POST', body: JSON.stringify({ decision }) }
+    ),
+
+  resetEnrollment: (userId: string) =>
+    request<{ ok: boolean; user: DirectoryUser }>(
+      `/admin/enrollments/${encodeURIComponent(userId)}/reset`,
+      { method: 'POST' }
+    ),
+
+  purgeEnrollment: (userId: string) =>
+    request<{ ok: boolean; user: DirectoryUser }>(
+      `/admin/enrollments/${encodeURIComponent(userId)}`,
+      { method: 'DELETE' }
+    ),
+
+  bulkImportStudents: (rows: Array<{ name: string; universityId: string; email: string; department: string }>) =>
+    request<{ ok: boolean; imported: number; users: DirectoryUser[] }>(
+      '/admin/enrollments/bulk-import',
+      { method: 'POST', body: JSON.stringify({ rows }) }
+    ),
+
+  verifyAuditChain: () => request<AuditChainStatus>('/admin/audit-log/verify'),
+
+  updateSettings: (partial: Partial<PolicySettings>) =>
+    request<PolicySettings>('/admin/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(partial),
+    }),
+
+  getAdminHealth: () => request<AdminHealthResponse>('/admin/health'),
+};

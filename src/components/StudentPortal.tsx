@@ -17,6 +17,7 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
+import { api, makeEmbeddingVector, STUDENT_SEED_BY_ID } from '../lib/api';
 import { useVeriRoll } from '../context/VeriRollContext';
 import { AttendanceRecord, CourseSession } from '../types/attendance';
 import { TopBar } from './TopBar';
@@ -67,16 +68,14 @@ function statusMeta(status: AttendanceRecord['status'] | 'cancelled') {
 export const StudentPortal: React.FC = () => {
   const {
     state,
-    qrToken,
     qrSecondsLeft,
+    refreshBootstrap,
+    pushToast,
     clearPendingRebindRedirect,
-    completeCheckIn,
-    flagCheckInFailure,
     requestManualVerification,
     respondToReverify,
     submitEnrollment,
     requestDataDeletion,
-    submitDeviceRebind,
   } = useVeriRoll();
 
   const auth = state.authSession!;
@@ -101,6 +100,8 @@ export const StudentPortal: React.FC = () => {
   } | null>(null);
 
   // Subtle test toggles inside the check-in flow so evaluators can test real error paths
+  const [flowId, setFlowId] = useState<string | null>(null);
+  const [redeemedQrId, setRedeemedQrId] = useState<string | null>(null);
   const [nearRoom, setNearRoom] = useState(true);
   const [simExpiredQr, setSimExpiredQr] = useState(false);
   const [simDeviceMismatch, setSimDeviceMismatch] = useState(false);
@@ -109,6 +110,8 @@ export const StudentPortal: React.FC = () => {
   const [rebindOpen, setRebindOpen] = useState(state.pendingRebindRedirect);
   const [rebindStep, setRebindStep] = useState<'intro' | 'face' | 'otp' | 'escalated' | 'done'>('intro');
   const [rebindFails, setRebindFails] = useState(0);
+  const [rebindChallengeId, setRebindChallengeId] = useState('');
+  const [rebindPreviewCode, setRebindPreviewCode] = useState('');
   const [otpInput, setOtpInput] = useState('');
   const [otpError, setOtpError] = useState('');
   const [newDeviceLabel, setNewDeviceLabel] = useState('iPhone 16 Pro · iOS 18');
@@ -173,113 +176,114 @@ export const StudentPortal: React.FC = () => {
     );
   }, [state.attendance, primarySession, auth.userId]);
 
-  const startCheckIn = () => {
+  const startCheckIn = async () => {
     if (!primarySession || primarySession.status !== 'live') return;
     setFailure(null);
     setSimExpiredQr(false);
     setSimDeviceMismatch(false);
     setLivenessPhase('look');
     setFaceScore(null);
-    // Graceful degradation skips face step if IT enabled QR + Location only
-    setStep(state.policySettings.gracefulDegradationQrLocationOnly ? 2 : 1);
-    setCheckInOpen(true);
-  };
-
-  const runFaceVerification = (simulateFail = false) => {
-    setLivenessPhase('blink');
-    window.setTimeout(() => {
-      const score = simulateFail
-        ? 0.64
-        : Number(
-            (
-              state.policySettings.faceSimilarityThreshold +
-              0.04 +
-              Math.random() * 0.08
-            ).toFixed(2)
-          );
-      setFaceScore(score);
-      if (score < state.policySettings.faceSimilarityThreshold) {
-        flagCheckInFailure(
-          primarySession!.id,
-          'face_fail',
-          `Face match cosine ${score.toFixed(2)} below threshold ${state.policySettings.faceSimilarityThreshold.toFixed(2)}.`,
-          score
-        );
-        setFailure({
-          step: 1,
-          title: 'We couldn’t confirm your face',
-          message:
-            'Try facing even lighting and removing sunglasses or hats. Your score was below the threshold.',
-          actionLabel: 'Try again',
-          flagType: 'face_fail',
-        });
+    try {
+      const challenge = await api.startCheckInChallenge(primarySession.id);
+      setFlowId(challenge.flowId);
+      if (challenge.degradedMode) {
+        // Server marks face step as bypassed in graceful degradation mode
+        await api.verifyCheckInFace(challenge.flowId);
+        setStep(2);
       } else {
-        setLivenessPhase('done');
-        window.setTimeout(() => setStep(2), 550);
+        setStep(1);
       }
-    }, 850);
+      setCheckInOpen(true);
+    } catch (err) {
+      pushToast('Cannot start check-in', err instanceof Error ? err.message : undefined, 'warn');
+    }
   };
 
-  const runQrScan = () => {
-    if (simExpiredQr) {
-      flagCheckInFailure(
-        primarySession!.id,
-        'qr_replay',
-        'Attempted redemption of an expired or previously used QR token.'
-      );
+  const runFaceVerification = async (simulateFail = false) => {
+    if (!flowId) return;
+    setLivenessPhase('blink');
+    try {
+      const seed = STUDENT_SEED_BY_ID[auth.userId] ?? 19;
+      const vector = simulateFail ? makeEmbeddingVector(seed + 17) : makeEmbeddingVector(seed);
+      const res = await api.verifyCheckInFace(flowId, vector, simulateFail);
+      setFaceScore(res.faceScore);
+      setLivenessPhase('done');
+      window.setTimeout(() => setStep(2), 450);
+    } catch (err) {
+      await refreshBootstrap();
+      setLivenessPhase('look');
+      setFailure({
+        step: 1,
+        title: 'We couldn’t confirm your face',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Try facing even lighting and removing sunglasses or hats.',
+        actionLabel: 'Try again',
+        flagType: 'face_fail',
+      });
+    }
+  };
+
+  const runQrScan = async () => {
+    if (!flowId) return;
+    try {
+      const res = await api.verifyCheckInQR(flowId, {
+        useActiveProjectorToken: true,
+        simulateReplay: simExpiredQr,
+      });
+      setRedeemedQrId(res.qrTokenId);
+      setStep(3);
+    } catch (err) {
+      await refreshBootstrap();
       setFailure({
         step: 2,
         title: 'Code expired — scan the new one on screen',
         message:
-          'QR codes refresh every few seconds to prevent screenshot sharing. Point your camera at the current code.',
+          err instanceof Error
+            ? err.message
+            : 'QR codes refresh every few seconds to prevent screenshot sharing.',
         actionLabel: 'Scan current code',
         flagType: 'qr_replay',
       });
-      return;
     }
-    setStep(3);
   };
 
-  const runLocationCheck = () => {
-    if (!nearRoom) {
+  const runLocationCheck = async () => {
+    if (!flowId || !primarySession) return;
+    try {
+      await api.verifyCheckInLocation(flowId, nearRoom ? primarySession.beaconUuid : null);
+    } catch (err) {
       setFailure({
         step: 3,
         title: 'We couldn’t verify your location',
-        message: `Move within ${state.policySettings.beaconRadiusMeters} meters of ${primarySession?.room ?? 'the classroom'} so the room beacon can confirm you’re here.`,
+        message:
+          err instanceof Error
+            ? err.message
+            : `Move within ${state.policySettings.beaconRadiusMeters} meters of ${primarySession.room}.`,
         actionLabel: 'Check location again',
       });
       return;
     }
-    // Check device binding on step 4 transition
-    if (simDeviceMismatch && state.policySettings.deviceBindingEnforced) {
-      flagCheckInFailure(
-        primarySession!.id,
-        'device_mismatch',
-        'Check-in attempted from an unbound device fingerprint. Hard-rejected pending review.',
-        faceScore
-      );
+
+    try {
+      await api.finalizeCheckIn(flowId, `veriroll-bound-${auth.userId}`, simDeviceMismatch);
+      await refreshBootstrap();
+      pushToast('Marked present', `${primarySession.courseCode} attendance recorded.`, 'ok');
+      setStep(4);
+    } catch (err) {
+      await refreshBootstrap();
       setFailure({
         step: 4,
         title: 'Unrecognized device blocked',
         message:
-          'For your security, your account is bound to one registered phone. Re-bind this device if you upgraded recently.',
+          err instanceof Error
+            ? err.message
+            : 'For your security, your account is bound to one registered phone.',
         actionLabel: 'Go to Device Re-Bind',
         flagType: 'device_mismatch',
       });
-      return;
     }
-
-    completeCheckIn({
-      sessionId: primarySession!.id,
-      faceMatchScore: state.policySettings.gracefulDegradationQrLocationOnly
-        ? null
-        : faceScore,
-      qrTokenId: qrToken?.id ?? null,
-      locationVerified: true,
-      deviceVerified: state.policySettings.deviceBindingEnforced,
-      degradedMode: state.policySettings.gracefulDegradationQrLocationOnly,
-    });
-    setStep(4);
   };
 
   // Auto-dismiss confirmation screen after 3.5 seconds if user doesn't tap Done
@@ -292,29 +296,58 @@ export const StudentPortal: React.FC = () => {
     }
   }, [checkInOpen, step, failure]);
 
-  const handleRebindFaceAttempt = (shouldFail: boolean) => {
+  const handleRebindFaceAttempt = async (shouldFail: boolean) => {
     if (shouldFail) {
       const next = rebindFails + 1;
       setRebindFails(next);
       if (next >= 2) {
-        submitDeviceRebind(newDeviceLabel, 'admin_manual', next);
+        try {
+          await api.submitRebindRequest({
+            newDeviceLabel,
+            deviceFingerprint: `veriroll-rebind-${auth.userId}-${Date.now()}`,
+            method: 'admin_manual',
+            failedFaceAttempts: next,
+          });
+          await refreshBootstrap();
+          pushToast('Sent to IT for approval', 'IT will review your identity and approve the transfer.', 'warn');
+        } catch (err) {
+          pushToast('Escalation failed', err instanceof Error ? err.message : undefined, 'err');
+        }
         setRebindStep('escalated');
       }
     } else {
-      setRebindStep('otp');
+      try {
+        const otp = await api.requestRebindOTP();
+        setRebindChallengeId(otp.challengeId);
+        setRebindPreviewCode(otp.previewCode);
+        setOtpInput('');
+        setOtpError('');
+        setRebindStep('otp');
+      } catch (err) {
+        pushToast('OTP unavailable', err instanceof Error ? err.message : undefined, 'err');
+      }
     }
   };
 
-  const handleRebindOtpSubmit = (e: React.FormEvent) => {
+  const handleRebindOtpSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (otpInput.trim() !== '482910') {
-      setOtpError('Enter the 6-digit university email OTP (demo: 482910).');
-      return;
+    try {
+      await api.submitRebindRequest({
+        newDeviceLabel,
+        deviceFingerprint: `veriroll-bound-${auth.userId}`,
+        method: 'face_plus_otp',
+        failedFaceAttempts: rebindFails,
+        challengeId: rebindChallengeId,
+        otpCode: otpInput.trim(),
+      });
+      await refreshBootstrap();
+      setOtpError('');
+      setRebindStep('done');
+      clearPendingRebindRedirect();
+      pushToast('New device bound', 'Your old device has been invalidated.', 'ok');
+    } catch (err) {
+      setOtpError(err instanceof Error ? err.message : 'Invalid verification code.');
     }
-    setOtpError('');
-    submitDeviceRebind(newDeviceLabel, 'face_plus_otp', rebindFails);
-    setRebindStep('done');
-    clearPendingRebindRedirect();
   };
 
   const canCheckIn =
@@ -1287,7 +1320,7 @@ export const StudentPortal: React.FC = () => {
                     <span className="mt-3 font-mono-tabular text-xs text-zinc-300">
                       {simExpiredQr
                         ? 'Simulating expired token'
-                        : `Active token ${qrToken?.id ?? 'QRT-SYNC'}`}
+                        : 'Ready to verify rotating classroom token'}
                     </span>
                   </div>
 
@@ -1407,7 +1440,7 @@ export const StudentPortal: React.FC = () => {
                         className="font-mono-tabular font-semibold mt-0.5"
                         style={{ color: 'var(--status-ok)' }}
                       >
-                        {qrToken?.id ?? 'Verified'} ✓
+                        {redeemedQrId ?? 'Verified'} ✓
                       </div>
                     </div>
                     <div>
@@ -1621,9 +1654,18 @@ export const StudentPortal: React.FC = () => {
             {rebindStep === 'otp' && (
               <form onSubmit={handleRebindOtpSubmit} className="space-y-4">
                 <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                  We sent a 6-digit verification code to{' '}
-                  <span className="font-mono-tabular">{auth.email}</span>. Demo
-                  code: <span className="font-mono-tabular font-semibold">482910</span>.
+                  We sent a single-use 6-digit verification code to{' '}
+                  <span className="font-mono-tabular">{auth.email}</span>.
+                  {rebindPreviewCode && (
+                    <>
+                      {' '}
+                      Preview code:{' '}
+                      <span className="font-mono-tabular font-semibold" style={{ color: 'var(--accent-text)' }}>
+                        {rebindPreviewCode}
+                      </span>
+                      .
+                    </>
+                  )}
                 </p>
                 <input
                   type="text"
@@ -1631,7 +1673,7 @@ export const StudentPortal: React.FC = () => {
                   inputMode="numeric"
                   value={otpInput}
                   onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, ''))}
-                  placeholder="482910"
+                  placeholder="000000"
                   className="w-full h-12 px-4 rounded-xl text-center font-mono-tabular text-lg tracking-[0.4em] border"
                   style={{
                     backgroundColor: 'var(--bg-surface-alt)',
