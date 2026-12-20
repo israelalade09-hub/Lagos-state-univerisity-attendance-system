@@ -1,0 +1,6 @@
+{
+  "name": "VeriRoll",
+  "description": "Sleek gray, silver, and yellow anti-proxy university attendance system with three dedicated login portals for Student, Teacher, and IT.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

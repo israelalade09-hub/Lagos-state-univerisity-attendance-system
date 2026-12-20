@@ -1,0 +1,1208 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  ClipboardList,
+  RefreshCw,
+  Search,
+  Settings2,
+  ShieldAlert,
+  Smartphone,
+  Trash2,
+  Upload,
+  Users,
+  X,
+} from 'lucide-react';
+import { INITIAL_SYSTEM_SERVICES } from '../data/seedData';
+import { useVeriRoll } from '../context/VeriRollContext';
+import { AuditCategory, FraudFlagType, FraudSeverity } from '../types/attendance';
+import { TopBar } from './TopBar';
+
+type ITView = 'fraud' | 'rebind' | 'enrollments' | 'audit' | 'health' | 'settings';
+
+function formatStamp(iso: string): string {
+  const d = new Date(iso);
+  return `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} · ${d.toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  })}`;
+}
+
+export const ITPortal: React.FC = () => {
+  const {
+    state,
+    resolveFraudFlag,
+    decideRebindRequest,
+    resetEnrollment,
+    requestDataDeletion,
+    bulkImportStudents,
+    updatePolicySettings,
+    toggleGracefulDegradation,
+    toggleDeviceBinding,
+  } = useVeriRoll();
+
+  const auth = state.authSession!;
+  const [view, setView] = useState<ITView>('fraud');
+
+  // Fraud queue filters
+  const [flagTypeFilter, setFlagTypeFilter] = useState<'all' | FraudFlagType>('all');
+  const [severityFilter, setSeverityFilter] = useState<'all' | FraudSeverity>('all');
+  const [flagSort, setFlagSort] = useState<'newest' | 'severity'>('newest');
+  const [fraudNote, setFraudNote] = useState<Record<string, string>>({});
+
+  // Enrollment search + bulk CSV modal
+  const [enrollSearch, setEnrollSearch] = useState('');
+  const [importOpen, setImportOpen] = useState(false);
+  const [csvText, setCsvText] = useState(
+    'Clara Jensen,STU-21004,clara.jensen@university.edu,Computer Science\nOwen Park,STU-21019,owen.park@university.edu,Data Science'
+  );
+
+  // Audit log filters
+  const [auditCategory, setAuditCategory] = useState<'all' | AuditCategory>('all');
+  const [auditSearch, setAuditSearch] = useState('');
+
+  // Settings local draft synced from state
+  const [faceThreshold, setFaceThreshold] = useState(
+    state.policySettings.faceSimilarityThreshold
+  );
+  const [qrInterval, setQrInterval] = useState(
+    state.policySettings.qrRotationSeconds
+  );
+  const [beaconRadius, setBeaconRadius] = useState(
+    state.policySettings.beaconRadiusMeters
+  );
+  const [reverifyMins, setReverifyMins] = useState(
+    state.policySettings.reverifyIntervalMinutes
+  );
+
+  const pendingFraudCount = state.fraudFlags.filter(
+    (f) => f.resolution === 'pending' || f.resolution === 'escalated'
+  ).length;
+  const pendingRebindCount = state.rebindRequests.filter(
+    (r) => r.status === 'pending'
+  ).length;
+
+  const filteredFlags = useMemo(() => {
+    const rank: Record<FraudSeverity, number> = { high: 3, medium: 2, low: 1 };
+    return state.fraudFlags
+      .filter((f) => {
+        if (flagTypeFilter !== 'all' && f.flagType !== flagTypeFilter) return false;
+        if (severityFilter !== 'all' && f.severity !== severityFilter) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        if (flagSort === 'severity') return rank[b.severity] - rank[a.severity];
+        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      });
+  }, [state.fraudFlags, flagTypeFilter, severityFilter, flagSort]);
+
+  const students = useMemo(() => {
+    return state.users
+      .filter((u) => u.role === 'student')
+      .filter((u) =>
+        enrollSearch.trim()
+          ? `${u.name} ${u.universityId} ${u.email} ${u.department}`
+              .toLowerCase()
+              .includes(enrollSearch.toLowerCase())
+          : true
+      );
+  }, [state.users, enrollSearch]);
+
+  const parsedImportRows = useMemo(() => {
+    return csvText
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const [name = '', universityId = '', email = '', department = ''] = line
+          .split(',')
+          .map((p) => p.trim());
+        const valid = Boolean(name && universityId && email.includes('@'));
+        return { name, universityId, email, department, valid };
+      });
+  }, [csvText]);
+
+  const filteredAudit = useMemo(() => {
+    return state.auditLog.filter((entry) => {
+      if (auditCategory !== 'all' && entry.category !== auditCategory) return false;
+      if (
+        auditSearch.trim() &&
+        !`${entry.actorName} ${entry.action} ${entry.details}`
+          .toLowerCase()
+          .includes(auditSearch.toLowerCase())
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [state.auditLog, auditCategory, auditSearch]);
+
+  const navItems: Array<{
+    id: ITView;
+    label: string;
+    icon: React.FC<{ className?: string }>;
+    count?: number;
+  }> = [
+    { id: 'fraud', label: 'Fraud Queue', icon: ShieldAlert, count: pendingFraudCount },
+    { id: 'rebind', label: 'Re-Bind Approvals', icon: Smartphone, count: pendingRebindCount },
+    { id: 'enrollments', label: 'Enrollments', icon: Users },
+    { id: 'audit', label: 'Audit Log', icon: ClipboardList },
+    { id: 'health', label: 'System Health', icon: Activity },
+    { id: 'settings', label: 'Policy Settings', icon: Settings2 },
+  ];
+
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setCsvText(reader.result);
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const serviceRows = useMemo(() => {
+    return INITIAL_SYSTEM_SERVICES.map((srv) => {
+      if (
+        srv.id === 'srv-face' &&
+        state.policySettings.gracefulDegradationQrLocationOnly
+      ) {
+        return {
+          ...srv,
+          status: 'degraded' as const,
+          detail: 'Graceful fallback active: QR + Location Only bypass enabled',
+        };
+      }
+      return srv;
+    });
+  }, [state.policySettings.gracefulDegradationQrLocationOnly]);
+
+  return (
+    <div className="min-h-screen flex flex-col">
+      <TopBar contextLabel={`IT Console · ${auth.name} (${auth.universityId})`} />
+
+      <div className="flex-1 flex flex-col lg:flex-row">
+        {/* Desktop Sidebar */}
+        <aside
+          className="hidden lg:flex lg:flex-col lg:w-60 shrink-0 border-r p-5 justify-between"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-subtle)',
+          }}
+        >
+          <div className="space-y-6">
+            <div className="px-2 space-y-0.5">
+              <p className="text-xs font-medium" style={{ color: 'var(--accent-text)' }}>
+                Security & Registrar
+              </p>
+              <p
+                className="font-display text-sm font-bold truncate"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                {auth.name}
+              </p>
+              <p
+                className="font-mono-tabular text-[11px]"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                MFA-verified session
+              </p>
+            </div>
+
+            <nav className="space-y-1">
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const active = view === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setView(item.id)}
+                    className="w-full h-10 px-3 rounded-lg flex items-center justify-between gap-2 text-sm font-medium transition-colors cursor-pointer whitespace-nowrap"
+                    style={{
+                      backgroundColor: active ? 'var(--accent-soft)' : 'transparent',
+                      color: active ? 'var(--accent-text)' : 'var(--text-secondary)',
+                    }}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {item.count !== undefined && item.count > 0 && (
+                      <span
+                        className="font-mono-tabular text-xs font-semibold shrink-0"
+                        style={{ color: 'var(--status-warn)' }}
+                      >
+                        {item.count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+
+          <div
+            className="pt-4 border-t text-xs space-y-1"
+            style={{
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--text-muted)',
+            }}
+          >
+            <p className="font-mono-tabular">
+              Audit entries: {state.auditLog.length}
+            </p>
+            <p className="font-mono-tabular">
+              QR TTL: {state.policySettings.qrRotationSeconds}s
+            </p>
+          </div>
+        </aside>
+
+        {/* Mobile Tabs */}
+        <div
+          className="lg:hidden flex items-center gap-1.5 p-2 border-b overflow-x-auto"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-subtle)',
+          }}
+        >
+          {navItems.map((item) => {
+            const active = view === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setView(item.id)}
+                className="h-9 px-3 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                style={{
+                  backgroundColor: active ? 'var(--accent)' : 'transparent',
+                  color: active ? 'var(--accent-ink)' : 'var(--text-secondary)',
+                }}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Main Viewport */}
+        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 lg:py-8 max-w-[1280px] w-full mx-auto space-y-6">
+          {/* 1. FRAUD QUEUE */}
+          {view === 'fraud' && (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-end justify-between gap-4">
+                <div className="space-y-1">
+                  <h1
+                    className="font-display text-2xl sm:text-3xl font-bold tracking-tight"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    Fraud review queue
+                  </h1>
+                  <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+                    University-wide flagged events from device mismatches, failed
+                    re-verifications, and low biometric match scores.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2.5">
+                  <select
+                    value={flagTypeFilter}
+                    onChange={(e) => setFlagTypeFilter(e.target.value as 'all' | FraudFlagType)}
+                    className="h-9 px-3 rounded-lg text-xs border"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    <option value="all">All flag types</option>
+                    <option value="device_mismatch">Device mismatch</option>
+                    <option value="reverify_failed">Re-verify failed</option>
+                    <option value="face_fail">Face fail</option>
+                    <option value="qr_replay">QR replay</option>
+                  </select>
+                  <select
+                    value={severityFilter}
+                    onChange={(e) => setSeverityFilter(e.target.value as 'all' | FraudSeverity)}
+                    className="h-9 px-3 rounded-lg text-xs border"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    <option value="all">All severities</option>
+                    <option value="high">High</option>
+                    <option value="medium">Medium</option>
+                    <option value="low">Low</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFlagSort((s) => (s === 'newest' ? 'severity' : 'newest'))
+                    }
+                    className="h-9 px-3 rounded-lg text-xs font-medium border cursor-pointer whitespace-nowrap"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                    Sort: {flagSort === 'newest' ? 'Newest' : 'Severity'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="vr-surface rounded-2xl divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                {filteredFlags.length === 0 ? (
+                  <div className="p-8 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
+                    No flagged events match the active filters.
+                  </div>
+                ) : (
+                  filteredFlags.map((flag) => (
+                    <div
+                      key={flag.id}
+                      className="p-5 space-y-3"
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2 text-xs font-mono-tabular">
+                            <span
+                              className="font-semibold"
+                              style={{
+                                color:
+                                  flag.severity === 'high'
+                                    ? 'var(--status-err)'
+                                    : 'var(--status-warn)',
+                              }}
+                            >
+                              {flag.severity} · {flag.flagType.replace('_', ' ')}
+                            </span>
+                            <span style={{ color: 'var(--text-muted)' }}>·</span>
+                            <span style={{ color: 'var(--text-muted)' }}>
+                              {flag.courseCode}
+                            </span>
+                            <span style={{ color: 'var(--text-muted)' }}>·</span>
+                            <span style={{ color: 'var(--text-muted)' }}>
+                              {formatStamp(flag.createdAt)}
+                            </span>
+                          </div>
+                          <h3
+                            className="font-display text-base font-semibold"
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            {flag.studentName}
+                          </h3>
+                          <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+                            {flag.details}
+                          </p>
+                        </div>
+
+                        <span
+                          className="text-xs font-semibold font-mono-tabular"
+                          style={{
+                            color:
+                              flag.resolution === 'resolved' ||
+                              flag.resolution === 'dismissed'
+                                ? 'var(--status-ok)'
+                                : flag.resolution === 'escalated'
+                                ? 'var(--status-err)'
+                                : 'var(--status-warn)',
+                          }}
+                        >
+                          {flag.resolution}
+                        </span>
+                      </div>
+
+                      {(flag.resolution === 'pending' ||
+                        flag.resolution === 'escalated') && (
+                        <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                          <input
+                            type="text"
+                            value={fraudNote[flag.id] ?? ''}
+                            onChange={(e) =>
+                              setFraudNote((prev) => ({
+                                ...prev,
+                                [flag.id]: e.target.value,
+                              }))
+                            }
+                            placeholder="Audit note (e.g., ID verified in person)..."
+                            className="flex-1 h-9 px-3 rounded-lg text-xs border"
+                            style={{
+                              backgroundColor: 'var(--bg-surface-alt)',
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--text-primary)',
+                            }}
+                          />
+                          <div className="flex gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                resolveFraudFlag(
+                                  flag.id,
+                                  'resolved',
+                                  fraudNote[flag.id] || 'Verified by IT'
+                                )
+                              }
+                              className="vr-btn-primary h-9 px-3.5 rounded-lg text-xs cursor-pointer whitespace-nowrap"
+                            >
+                              Resolve
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                resolveFraudFlag(
+                                  flag.id,
+                                  'dismissed',
+                                  fraudNote[flag.id] || 'False positive'
+                                )
+                              }
+                              className="h-9 px-3 rounded-lg text-xs font-medium border cursor-pointer whitespace-nowrap"
+                              style={{
+                                borderColor: 'var(--border-strong)',
+                                color: 'var(--text-primary)',
+                              }}
+                            >
+                              Dismiss
+                            </button>
+                            {flag.resolution !== 'escalated' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  resolveFraudFlag(
+                                    flag.id,
+                                    'escalated',
+                                    fraudNote[flag.id] || 'Escalated for dean review'
+                                  )
+                                }
+                                className="h-9 px-3 rounded-lg text-xs font-medium border cursor-pointer whitespace-nowrap"
+                                style={{
+                                  borderColor: 'var(--status-err)',
+                                  color: 'var(--status-err)',
+                                }}
+                              >
+                                Escalate
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {flag.reviewedBy && (
+                        <p className="text-xs font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
+                          Reviewed by {flag.reviewedBy}
+                          {flag.resolutionNote ? ` · ${flag.resolutionNote}` : ''}
+                        </p>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 2. DEVICE RE-BIND APPROVALS */}
+          {view === 'rebind' && (
+            <div className="space-y-6">
+              <div className="space-y-1">
+                <h1
+                  className="font-display text-2xl sm:text-3xl font-bold tracking-tight"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  Device re-bind approvals
+                </h1>
+                <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+                  Escalated transfer requests where automated face matching failed
+                  twice and manual ID verification is required.
+                </p>
+              </div>
+
+              <div className="vr-surface rounded-2xl divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                {state.rebindRequests.map((req) => (
+                  <div
+                    key={req.id}
+                    className="p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div className="space-y-2 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 text-xs font-mono-tabular">
+                        <span style={{ color: 'var(--text-muted)' }}>
+                          {req.universityId}
+                        </span>
+                        <span style={{ color: 'var(--text-muted)' }}>·</span>
+                        <span style={{ color: 'var(--text-muted)' }}>
+                          {req.verificationMethod === 'admin_manual'
+                            ? `Manual ID review (${req.failedFaceAttempts} failed matches)`
+                            : 'Self-service Face + OTP'}
+                        </span>
+                      </div>
+                      <h3
+                        className="font-display text-base font-semibold"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        {req.studentName}
+                      </h3>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs font-mono-tabular">
+                        <div className="vr-surface-alt rounded-lg p-2.5">
+                          <span style={{ color: 'var(--text-muted)' }}>Old: </span>
+                          <span style={{ color: 'var(--text-secondary)' }}>
+                            {req.oldDeviceLabel} ({req.oldDeviceFingerprint})
+                          </span>
+                        </div>
+                        <div className="vr-surface-alt rounded-lg p-2.5">
+                          <span style={{ color: 'var(--text-muted)' }}>New: </span>
+                          <span style={{ color: 'var(--text-primary)' }}>
+                            {req.newDeviceLabel} ({req.newDeviceFingerprint})
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      {req.status === 'pending' ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => decideRebindRequest(req.id, 'approved')}
+                            className="vr-btn-primary h-9 px-4 rounded-lg text-xs cursor-pointer whitespace-nowrap"
+                          >
+                            Approve transfer
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => decideRebindRequest(req.id, 'rejected')}
+                            className="h-9 px-3.5 rounded-lg text-xs font-semibold border cursor-pointer whitespace-nowrap"
+                            style={{
+                              borderColor: 'var(--status-err)',
+                              color: 'var(--status-err)',
+                            }}
+                          >
+                            Reject
+                          </button>
+                        </>
+                      ) : (
+                        <span
+                          className="text-xs font-mono-tabular font-semibold"
+                          style={{
+                            color:
+                              req.status === 'approved'
+                                ? 'var(--status-ok)'
+                                : 'var(--status-err)',
+                          }}
+                        >
+                          {req.status}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* 3. ENROLLMENT MANAGEMENT */}
+          {view === 'enrollments' && (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-end justify-between gap-4">
+                <div className="space-y-1">
+                  <h1
+                    className="font-display text-2xl sm:text-3xl font-bold tracking-tight"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    Enrollment management
+                  </h1>
+                  <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+                    Search students, inspect consent records, reset biometric
+                    vectors, or bulk import a roster via CSV.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setImportOpen(true)}
+                  className="vr-btn-primary h-10 px-4 rounded-xl text-xs cursor-pointer inline-flex items-center gap-2 whitespace-nowrap"
+                >
+                  <Upload className="w-4 h-4" />
+                  Bulk import CSV
+                </button>
+              </div>
+
+              <div className="relative max-w-sm">
+                <Search
+                  className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2"
+                  style={{ color: 'var(--text-muted)' }}
+                />
+                <input
+                  type="text"
+                  value={enrollSearch}
+                  onChange={(e) => setEnrollSearch(e.target.value)}
+                  placeholder="Search by name, ID, email, or department..."
+                  className="w-full h-10 pl-9 pr-3 rounded-xl text-sm border"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+              </div>
+
+              <div className="vr-surface rounded-2xl overflow-x-auto">
+                <table className="w-full text-sm border-collapse min-w-[740px]">
+                  <thead>
+                    <tr
+                      className="border-b text-xs text-left"
+                      style={{
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      <th className="px-5 py-3 font-medium">Student</th>
+                      <th className="px-5 py-3 font-medium">Vector status</th>
+                      <th className="px-5 py-3 font-medium">Consent record</th>
+                      <th className="px-5 py-3 font-medium">Bound device</th>
+                      <th className="px-5 py-3 font-medium text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                    {students.map((stu) => (
+                      <tr key={stu.id} style={{ borderColor: 'var(--border-subtle)' }}>
+                        <td className="px-5 py-3.5">
+                          <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                            {stu.name}
+                          </div>
+                          <div className="font-mono-tabular text-xs" style={{ color: 'var(--text-muted)' }}>
+                            {stu.universityId} · {stu.department}
+                          </div>
+                        </td>
+                        <td
+                          className="px-5 py-3.5 text-xs font-mono-tabular font-semibold"
+                          style={{
+                            color:
+                              stu.embeddingStatus === 'active'
+                                ? 'var(--status-ok)'
+                                : stu.embeddingStatus === 'deleted'
+                                ? 'var(--status-err)'
+                                : 'var(--status-warn)',
+                          }}
+                        >
+                          {stu.embeddingStatus}
+                        </td>
+                        <td className="px-5 py-3.5 font-mono-tabular text-xs" style={{ color: 'var(--text-secondary)' }}>
+                          {stu.consentRecordId ?? '—'}
+                        </td>
+                        <td className="px-5 py-3.5 font-mono-tabular text-xs" style={{ color: 'var(--text-secondary)' }}>
+                          {stu.boundDeviceFingerprint ?? 'Unbound'}
+                        </td>
+                        <td className="px-5 py-3.5 text-right space-x-2 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => resetEnrollment(stu.id)}
+                            className="h-8 px-2.5 rounded-lg text-xs font-medium border cursor-pointer inline-flex items-center gap-1"
+                            style={{
+                              borderColor: 'var(--border-strong)',
+                              color: 'var(--text-primary)',
+                            }}
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            Reset
+                          </button>
+                          {stu.embeddingStatus !== 'deleted' && (
+                            <button
+                              type="button"
+                              onClick={() => requestDataDeletion(stu.id)}
+                              className="h-8 px-2.5 rounded-lg text-xs font-medium border cursor-pointer inline-flex items-center gap-1"
+                              style={{
+                                borderColor: 'var(--status-err)',
+                                color: 'var(--status-err)',
+                              }}
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              Purge
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* 4. IMMUTABLE AUDIT LOG */}
+          {view === 'audit' && (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-end justify-between gap-4">
+                <div className="space-y-1">
+                  <h1
+                    className="font-display text-2xl sm:text-3xl font-bold tracking-tight"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    Immutable audit log
+                  </h1>
+                  <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+                    Append-only timestamped ledger covering logins, check-ins,
+                    overrides, cancellations, re-binds, and policy changes.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap gap-2.5">
+                  <select
+                    value={auditCategory}
+                    onChange={(e) => setAuditCategory(e.target.value as 'all' | AuditCategory)}
+                    className="h-9 px-3 rounded-lg text-xs border"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    <option value="all">All categories</option>
+                    <option value="auth">Auth</option>
+                    <option value="checkin">Check-in</option>
+                    <option value="override">Override</option>
+                    <option value="cancel">Cancellation</option>
+                    <option value="fraud">Fraud</option>
+                    <option value="rebind">Re-bind</option>
+                    <option value="enrollment">Enrollment</option>
+                    <option value="system">System</option>
+                  </select>
+                  <div className="relative min-w-[200px]">
+                    <Search
+                      className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2"
+                      style={{ color: 'var(--text-muted)' }}
+                    />
+                    <input
+                      type="text"
+                      value={auditSearch}
+                      onChange={(e) => setAuditSearch(e.target.value)}
+                      placeholder="Filter actor or event..."
+                      className="w-full h-9 pl-8 pr-3 rounded-lg text-xs border"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="vr-surface rounded-2xl divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                {filteredAudit.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-start justify-between gap-2 text-xs"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className="font-semibold text-sm font-display"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          {entry.action}
+                        </span>
+                        <span aria-hidden="true" style={{ color: 'var(--text-muted)' }}>
+                          ·
+                        </span>
+                        <span className="font-mono-tabular" style={{ color: 'var(--accent-text)' }}>
+                          {entry.category}
+                        </span>
+                        <span aria-hidden="true" style={{ color: 'var(--text-muted)' }}>
+                          ·
+                        </span>
+                        <span style={{ color: 'var(--text-secondary)' }}>
+                          {entry.actorName} ({entry.actorRole})
+                        </span>
+                      </div>
+                      <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                        {entry.details}
+                      </p>
+                    </div>
+                    <span
+                      className="font-mono-tabular whitespace-nowrap shrink-0"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      {formatStamp(entry.timestamp)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* 5. SYSTEM HEALTH & GRACEFUL DEGRADATION */}
+          {view === 'health' && (
+            <div className="space-y-6">
+              <div className="space-y-1">
+                <h1
+                  className="font-display text-2xl sm:text-3xl font-bold tracking-tight"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  System health & resilience
+                </h1>
+                <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+                  Monitor service reliability and activate one-click graceful
+                  degradation fallbacks during campus outages without redeploying.
+                </p>
+              </div>
+
+              {/* Feature Flag Controls */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <div className="vr-surface rounded-2xl p-6 flex flex-col justify-between gap-4">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-3">
+                      <h2
+                        className="font-display text-base font-bold"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        QR + Location Only fallback
+                      </h2>
+                      <span
+                        className="text-xs font-mono-tabular font-semibold"
+                        style={{
+                          color: state.policySettings
+                            .gracefulDegradationQrLocationOnly
+                            ? 'var(--status-warn)'
+                            : 'var(--status-ok)',
+                        }}
+                      >
+                        {state.policySettings.gracefulDegradationQrLocationOnly
+                          ? 'Active'
+                          : 'Standby'}
+                      </span>
+                    </div>
+                    <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                      If face-match latency spikes, temporarily skip biometric
+                      capture so classes keep running. Check-ins are tagged as
+                      degraded verification in the audit log.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={toggleGracefulDegradation}
+                    className="h-10 px-4 rounded-xl text-xs font-semibold cursor-pointer border transition-colors"
+                    style={
+                      state.policySettings.gracefulDegradationQrLocationOnly
+                        ? {
+                            backgroundColor: 'var(--accent)',
+                            color: 'var(--accent-ink)',
+                            borderColor: 'var(--accent)',
+                          }
+                        : {
+                            backgroundColor: 'var(--bg-surface-alt)',
+                            borderColor: 'var(--border-strong)',
+                            color: 'var(--text-primary)',
+                          }
+                    }
+                  >
+                    {state.policySettings.gracefulDegradationQrLocationOnly
+                      ? 'Restore full 4-factor verification'
+                      : 'Enable QR + Location fallback'}
+                  </button>
+                </div>
+
+                <div className="vr-surface rounded-2xl p-6 flex flex-col justify-between gap-4">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-3">
+                      <h2
+                        className="font-display text-base font-bold"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        Device-binding enforcement
+                      </h2>
+                      <span
+                        className="text-xs font-mono-tabular font-semibold"
+                        style={{
+                          color: state.policySettings.deviceBindingEnforced
+                            ? 'var(--status-ok)'
+                            : 'var(--status-warn)',
+                        }}
+                      >
+                        {state.policySettings.deviceBindingEnforced
+                          ? 'Enforced'
+                          : 'Paused'}
+                      </span>
+                    </div>
+                    <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                      Temporarily suspend strict single-device hard-locks
+                      university-wide if an OS update alters hardware identifiers.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={toggleDeviceBinding}
+                    className="h-10 px-4 rounded-xl text-xs font-semibold cursor-pointer border transition-colors"
+                    style={
+                      !state.policySettings.deviceBindingEnforced
+                        ? {
+                            backgroundColor: 'var(--accent)',
+                            color: 'var(--accent-ink)',
+                            borderColor: 'var(--accent)',
+                          }
+                        : {
+                            backgroundColor: 'var(--bg-surface-alt)',
+                            borderColor: 'var(--border-strong)',
+                            color: 'var(--text-primary)',
+                          }
+                    }
+                  >
+                    {state.policySettings.deviceBindingEnforced
+                      ? 'Pause device-binding flag'
+                      : 'Re-enable strict device binding'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Service Health Table */}
+              <div className="vr-surface rounded-2xl divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                {serviceRows.map((srv) => (
+                  <div
+                    key={srv.id}
+                    className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2">
+                        {srv.status === 'nominal' ? (
+                          <CheckCircle2
+                            className="w-4 h-4 shrink-0"
+                            style={{ color: 'var(--status-ok)' }}
+                          />
+                        ) : (
+                          <AlertTriangle
+                            className="w-4 h-4 shrink-0"
+                            style={{ color: 'var(--status-warn)' }}
+                          />
+                        )}
+                        <span
+                          className="font-semibold text-sm"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          {srv.name}
+                        </span>
+                      </div>
+                      <p className="text-xs pl-6" style={{ color: 'var(--text-muted)' }}>
+                        {srv.detail}
+                      </p>
+                    </div>
+                    <div
+                      className="flex items-center gap-4 text-xs font-mono-tabular pl-6 sm:pl-0 shrink-0"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      <span>{srv.latencyMs}ms</span>
+                      <span>{srv.errorRatePct.toFixed(2)}% err</span>
+                      <span
+                        className="font-semibold"
+                        style={{
+                          color:
+                            srv.status === 'nominal'
+                              ? 'var(--status-ok)'
+                              : 'var(--status-warn)',
+                        }}
+                      >
+                        {srv.status}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* 6. POLICY SETTINGS */}
+          {view === 'settings' && (
+            <div className="space-y-6 max-w-2xl">
+              <div className="space-y-1">
+                <h1
+                  className="font-display text-2xl sm:text-3xl font-bold tracking-tight"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  Policy thresholds
+                </h1>
+                <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+                  Tune university verification strictness without a code change.
+                  Updates immediately apply to QR rotation and Student checks.
+                </p>
+              </div>
+
+              <div className="vr-surface rounded-2xl p-6 space-y-6">
+                {[
+                  {
+                    label: 'Face match cosine similarity threshold',
+                    value: faceThreshold,
+                    display: faceThreshold.toFixed(2),
+                    min: 0.75,
+                    max: 0.95,
+                    step: 0.01,
+                    onChange: setFaceThreshold,
+                  },
+                  {
+                    label: 'QR code rotation interval',
+                    value: qrInterval,
+                    display: `${qrInterval}s`,
+                    min: 10,
+                    max: 30,
+                    step: 1,
+                    onChange: setQrInterval,
+                  },
+                  {
+                    label: 'Beacon / GPS proximity radius',
+                    value: beaconRadius,
+                    display: `${beaconRadius}m`,
+                    min: 8,
+                    max: 25,
+                    step: 1,
+                    onChange: setBeaconRadius,
+                  },
+                  {
+                    label: 'Random re-verification session threshold',
+                    value: reverifyMins,
+                    display: `${reverifyMins} min`,
+                    min: 15,
+                    max: 90,
+                    step: 5,
+                    onChange: setReverifyMins,
+                  },
+                ].map((ctrl) => (
+                  <div key={ctrl.label} className="space-y-2">
+                    <div className="flex items-center justify-between text-sm">
+                      <span style={{ color: 'var(--text-primary)' }}>
+                        {ctrl.label}
+                      </span>
+                      <span
+                        className="font-mono-tabular font-semibold"
+                        style={{ color: 'var(--accent-text)' }}
+                      >
+                        {ctrl.display}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={ctrl.min}
+                      max={ctrl.max}
+                      step={ctrl.step}
+                      value={ctrl.value}
+                      onChange={(e) => ctrl.onChange(Number(e.target.value))}
+                      className="w-full accent-[#facc15] cursor-pointer"
+                    />
+                  </div>
+                ))}
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    updatePolicySettings({
+                      faceSimilarityThreshold: faceThreshold,
+                      qrRotationSeconds: qrInterval,
+                      beaconRadiusMeters: beaconRadius,
+                      reverifyIntervalMinutes: reverifyMins,
+                    })
+                  }
+                  className="vr-btn-primary w-full h-11 rounded-xl text-sm cursor-pointer"
+                >
+                  Save & apply thresholds
+                </button>
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* BULK IMPORT CSV MODAL */}
+      {importOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="vr-surface rounded-2xl max-w-xl w-full p-6 space-y-4 my-auto">
+            <div className="flex items-center justify-between">
+              <h3
+                className="font-display text-lg font-bold"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                Bulk import student roster (CSV)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setImportOpen(false)}
+                className="h-9 w-9 rounded-lg inline-flex items-center justify-center cursor-pointer"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 text-xs">
+              <span style={{ color: 'var(--text-muted)' }}>
+                Format: Name, University ID, Email, Department
+              </span>
+              <label
+                className="h-8 px-3 rounded-lg border inline-flex items-center gap-1.5 cursor-pointer font-medium"
+                style={{
+                  borderColor: 'var(--border-strong)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Upload .csv
+                <input
+                  type="file"
+                  accept=".csv,text/csv"
+                  className="hidden"
+                  onChange={handleFileUpload}
+                />
+              </label>
+            </div>
+
+            <textarea
+              rows={4}
+              value={csvText}
+              onChange={(e) => setCsvText(e.target.value)}
+              className="w-full p-3 rounded-xl font-mono-tabular text-xs border resize-none"
+              style={{
+                backgroundColor: 'var(--bg-surface-alt)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-primary)',
+              }}
+            />
+
+            <div className="vr-surface-alt rounded-xl p-3 space-y-1.5 max-h-40 overflow-y-auto text-xs font-mono-tabular">
+              {parsedImportRows.map((row, idx) => (
+                <div
+                  key={`${row.universityId}-${idx}`}
+                  className="flex justify-between gap-2"
+                >
+                  <span style={{ color: row.valid ? 'var(--text-primary)' : 'var(--status-err)' }}>
+                    {row.name || 'Invalid row'} · {row.universityId || 'No ID'}
+                  </span>
+                  <span style={{ color: row.valid ? 'var(--status-ok)' : 'var(--status-err)' }}>
+                    {row.valid ? 'valid' : 'invalid'}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              disabled={!parsedImportRows.some((r) => r.valid)}
+              onClick={() => {
+                bulkImportStudents(parsedImportRows.filter((r) => r.valid));
+                setImportOpen(false);
+              }}
+              className="vr-btn-primary w-full h-11 rounded-xl text-sm cursor-pointer"
+            >
+              Import {parsedImportRows.filter((r) => r.valid).length} valid record(s)
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
