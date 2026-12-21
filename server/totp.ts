@@ -62,10 +62,53 @@ export function maskEmail(email: string): string {
   return `${visible}***@${domain}`;
 }
 
+export function normalizePhone(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  // Keep digits and a leading '+' only
+  let cleaned = trimmed.replace(/[^\d+]/g, '');
+  if (cleaned.startsWith('00')) {
+    cleaned = `+${cleaned.slice(2)}`;
+  }
+  const hasPlus = cleaned.startsWith('+');
+  const digits = cleaned.replace(/\+/g, '');
+  if (!digits) return '';
+
+  // Normalize Nigerian numbers to strict E.164 (+234XXXXXXXXXX):
+  // - "+234080..." or "234080..." (accidental trunk 0 after country code) -> "+23480..."
+  if (/^2340[789][01]\d{8}$/.test(digits)) {
+    return `+234${digits.slice(4)}`;
+  }
+  // - "23480..." (missing '+') -> "+23480..."
+  if (/^234[789][01]\d{8}$/.test(digits)) {
+    return `+${digits}`;
+  }
+  // - "08012345678", "081...", "070...", "090...", "091..." -> "+2348012345678"
+  if (/^0[789][01]\d{8}$/.test(digits)) {
+    return `+234${digits.slice(1)}`;
+  }
+  // - Bare 10-digit Nigerian mobile "8012345678" without leading 0 -> "+2348012345678"
+  if (!hasPlus && /^[789][01]\d{8}$/.test(digits)) {
+    return `+234${digits}`;
+  }
+
+  return hasPlus ? `+${digits}` : digits;
+}
+
+export function isValidPhone(normalized: string): boolean {
+  const digits = normalized.replace(/\D/g, '');
+  return /^\+?[1-9]\d{6,14}$/.test(normalized) && digits.length >= 7 && digits.length <= 15;
+}
+
+export function isE164Phone(normalized: string): boolean {
+  return /^\+[1-9]\d{6,14}$/.test(normalized);
+}
+
 export function maskPhone(phone: string): string {
-  const digits = phone.replace(/[^\d+]/g, '');
-  if (digits.length <= 4) return '••••';
-  return `${digits.slice(0, 3)} •••• ${digits.slice(-4)}`;
+  const normalized = normalizePhone(phone);
+  if (normalized.length <= 4) return '••••';
+  const prefix = normalized.startsWith('+') ? normalized.slice(0, 4) : normalized.slice(0, 3);
+  return `${prefix} •••• ${normalized.slice(-4)}`;
 }
 
 export function createOTPChallenge(
@@ -195,10 +238,9 @@ export async function dispatchRegistrationOTP(opts: {
   name: string;
   code: string;
 }): Promise<OTPDeliveryResult> {
-  const spamNotice =
-    'If you selected email, please check your inbox as well as your Spam or Junk folder for the 6-digit VeriRoll code.';
-
   if (opts.channel === 'email') {
+    const spamNotice =
+      'Check your inbox as well as your Spam or Junk folder for the 6-digit VeriRoll code.';
     const maskedDestination = maskEmail(opts.email);
     const apiKey = process.env.RESEND_API_KEY?.trim();
     const from = process.env.EMAIL_FROM?.trim();
@@ -217,6 +259,7 @@ export async function dispatchRegistrationOTP(opts: {
             subject: 'Your VeriRoll Student Registration OTP',
             text: `Hello ${opts.name},\n\nYour one-time VeriRoll registration code is: ${opts.code}\n\nThis code expires in 5 minutes and can only be used once. If you did not request this, you can safely ignore this email.`,
           }),
+          signal: AbortSignal.timeout(10_000),
         });
         if (response.ok) {
           return {
@@ -243,47 +286,95 @@ export async function dispatchRegistrationOTP(opts: {
   }
 
   // Phone SMS via Twilio (optional env vars)
-  const maskedDestination = maskPhone(opts.phone);
+  const normalizedPhone = normalizePhone(opts.phone);
+  const maskedDestination = maskPhone(normalizedPhone);
+  const smsNotice =
+    'SMS delivery uses E.164 format (e.g. +2348012345678). Carrier delivery may take up to 30 seconds.';
   const sid = process.env.TWILIO_ACCOUNT_SID?.trim();
   const authToken = process.env.TWILIO_AUTH_TOKEN?.trim();
   const fromNum = process.env.TWILIO_FROM_NUMBER?.trim();
+  const messagingServiceSid = process.env.TWILIO_MESSAGING_SERVICE_SID?.trim();
 
-  if (sid && authToken && fromNum && /^AC[a-zA-Z0-9]{32}$/.test(sid)) {
-    try {
-      const endpoint = `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`;
-      const body = new URLSearchParams({
-        From: fromNum,
-        To: opts.phone,
-        Body: `VeriRoll registration code: ${opts.code}. Expires in 5 minutes. Do not share this code.`,
-      });
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          Authorization: `Basic ${Buffer.from(`${sid}:${authToken}`).toString('base64')}`,
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-        body: body.toString(),
-      });
-      if (response.ok) {
-        return {
-          deliveryMode: 'live',
-          channel: 'phone',
-          maskedDestination,
-          providerNote: `Sent via SMS to ${maskedDestination}.`,
-          spamNotice,
-        };
+  const hasValidSid = Boolean(sid && /^AC[a-zA-Z0-9]{32}$/.test(sid));
+  const hasSender = Boolean(
+    (messagingServiceSid && /^MG[a-zA-Z0-9]{32}$/.test(messagingServiceSid)) || fromNum
+  );
+
+  let fallbackNote = `Live carrier SMS is off because Twilio secrets (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_FROM_NUMBER or TWILIO_MESSAGING_SERVICE_SID) are not configured. Use the preview code below for ${maskedDestination}.`;
+
+  if (hasValidSid && authToken && hasSender) {
+    if (!isE164Phone(normalizedPhone)) {
+      fallbackNote = `Could not send SMS to ${maskedDestination}: phone number must include a country code (e.g. +2348012345678). Showing preview code below.`;
+    } else {
+      try {
+        const endpoint = `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid!)}/Messages.json`;
+        const params = new URLSearchParams({
+          To: normalizedPhone,
+          Body: `VeriRoll registration code: ${opts.code}. Expires in 5 minutes. Do not share this code.`,
+        });
+        if (messagingServiceSid && /^MG[a-zA-Z0-9]{32}$/.test(messagingServiceSid)) {
+          params.set('MessagingServiceSid', messagingServiceSid);
+        } else if (fromNum) {
+          params.set('From', fromNum);
+        }
+
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            Authorization: `Basic ${Buffer.from(`${sid}:${authToken}`).toString('base64')}`,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: params.toString(),
+          signal: AbortSignal.timeout(10_000),
+        });
+
+        if (response.ok) {
+          return {
+            deliveryMode: 'live',
+            channel: 'phone',
+            maskedDestination,
+            providerNote: `Sent via SMS to ${maskedDestination}.`,
+            spamNotice: smsNotice,
+          };
+        }
+
+        // Parse Twilio diagnostic error without leaking secrets
+        let twilioCode: number | undefined;
+        let twilioMsg = `HTTP ${response.status}`;
+        try {
+          const errJson = (await response.json()) as { code?: number; message?: string };
+          if (typeof errJson.code === 'number') twilioCode = errJson.code;
+          if (typeof errJson.message === 'string' && errJson.message.trim()) {
+            twilioMsg = errJson.message.trim();
+          }
+        } catch {
+          // Ignore malformed error body
+        }
+
+        if (twilioCode === 21608) {
+          fallbackNote = `Twilio trial accounts only send SMS to verified numbers (error 21608 for ${maskedDestination}). Use the preview code below or verify the number in Twilio.`;
+        } else if (twilioCode === 21408) {
+          fallbackNote = `SMS delivery to this country code is disabled in Twilio Geo Permissions (error 21408). Enable Nigeria (+234) in Twilio or use the preview code below.`;
+        } else if (twilioCode === 21211 || twilioCode === 21614) {
+          fallbackNote = `Twilio rejected ${maskedDestination} as an invalid mobile number (error ${twilioCode}). Use the preview code below.`;
+        } else {
+          fallbackNote = `Twilio SMS could not deliver to ${maskedDestination} (${twilioMsg}). Showing preview code below.`;
+        }
+      } catch {
+        fallbackNote = `Twilio SMS network timeout or connection failure for ${maskedDestination}. Showing preview code below.`;
       }
-    } catch {
-      // Fall through to preview fallback if outbound SMS fails
     }
+  } else if (sid || authToken || fromNum || messagingServiceSid) {
+    fallbackNote =
+      'Twilio SMS configuration is incomplete (check TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_FROM_NUMBER or TWILIO_MESSAGING_SERVICE_SID). Showing preview code below.';
   }
 
   return {
     deliveryMode: 'preview',
     channel: 'phone',
     maskedDestination,
-    providerNote: `Preview mode (add TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN & TWILIO_FROM_NUMBER in Settings -> Secrets for live SMS to ${maskedDestination}).`,
-    spamNotice,
+    providerNote: fallbackNote,
+    spamNotice: smsNotice,
     previewCode: opts.code,
   };
 }

@@ -594,10 +594,19 @@ export const VeriRollProvider: React.FC<{ children: React.ReactNode }> = ({
     async (payload: StudentRegistrationStartPayload) => {
       try {
         const otp = await api.startStudentRegistration(payload);
+        const isLive = otp.deliveryMode === 'live';
         pushToast(
-          otp.channel === 'email' ? 'Check your email & spam folder' : 'Verification code sent',
-          `6-digit OTP issued for ${otp.maskedDestination}.`,
-          'ok'
+          isLive
+            ? otp.channel === 'email'
+              ? 'Check your email & spam folder'
+              : 'SMS verification code sent'
+            : 'Verification code ready (preview mode)',
+          isLive
+            ? `6-digit OTP sent to ${otp.maskedDestination}.`
+            : otp.channel === 'phone'
+            ? `Carrier SMS requires Twilio secrets — use the preview code shown for ${otp.maskedDestination}.`
+            : `Email delivery not configured — use the preview code shown for ${otp.maskedDestination}.`,
+          isLive ? 'ok' : 'warn'
         );
         return { ok: true, otp };
       } catch (err) {
@@ -611,12 +620,21 @@ export const VeriRollProvider: React.FC<{ children: React.ReactNode }> = ({
     async (challengeId: string, otpChannel?: 'email' | 'phone') => {
       try {
         const otp = await api.resendStudentRegistrationOTP(challengeId, otpChannel);
+        const isLive = otp.deliveryMode === 'live';
         pushToast(
-          otp.channel === 'email' ? 'New email OTP sent' : 'New SMS OTP sent',
-          otp.channel === 'email'
-            ? `Sent to ${otp.maskedDestination}. Check spam/junk too.`
-            : `Sent to ${otp.maskedDestination}.`,
-          'ok'
+          isLive
+            ? otp.channel === 'email'
+              ? 'New email OTP sent'
+              : 'New SMS OTP sent'
+            : 'New preview code ready',
+          isLive
+            ? otp.channel === 'email'
+              ? `Sent to ${otp.maskedDestination}. Check spam/junk too.`
+              : `Sent to ${otp.maskedDestination}.`
+            : otp.channel === 'phone'
+            ? `Carrier SMS requires Twilio secrets — enter the new preview code shown.`
+            : `Enter the new preview code shown on screen.`,
+          isLive ? 'ok' : 'warn'
         );
         return { ok: true, otp };
       } catch (err) {

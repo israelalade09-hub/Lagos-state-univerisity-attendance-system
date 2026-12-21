@@ -319,7 +319,8 @@ export const LoginGateway: React.FC<LoginGatewayProps> = ({ onBackToWelcome }) =
     if (res.otp) {
       setRegOtpChallenge(res.otp);
       setRegOtpChannel(res.otp.channel);
-      setRegResendCooldown(20);
+      setRegOtpCode('');
+      setRegResendCooldown(switchChannel ? 2 : 20);
     }
   };
 
@@ -962,7 +963,7 @@ export const LoginGateway: React.FC<LoginGatewayProps> = ({ onBackToWelcome }) =
                               type="text"
                               value={stuIdentifier}
                               onChange={(e) => setStuIdentifier(e.target.value)}
-                              placeholder="student@lasu.edu.ng or STU-20418"
+                              placeholder="student@lasu.edu.ng, 210591042, or 08012345678"
                               className="w-full px-3 py-2.5 text-sm border vr-control"
                               style={inputStyle}
                               required
@@ -1092,6 +1093,17 @@ export const LoginGateway: React.FC<LoginGatewayProps> = ({ onBackToWelcome }) =
                                 {regOtpChallenge.spamNotice}
                               </p>
                             )}
+                            {regOtpChallenge.channel === 'phone' && regOtpChallenge.deliveryMode === 'preview' && (
+                              <p
+                                className="px-2.5 py-2 border text-[11px]"
+                                style={{
+                                  borderColor: 'var(--status-warn-border)',
+                                  color: 'var(--status-warn)',
+                                }}
+                              >
+                                No live SMS was sent to your handset yet. Enter the one-time preview code below to finish verification, or add Twilio credentials in Settings to send real SMS.
+                              </p>
+                            )}
                             {regOtpChallenge.previewCode && (
                               <div className="flex items-center justify-between pt-1">
                                 <span style={{ color: 'var(--text-secondary)' }}>
@@ -1163,7 +1175,7 @@ export const LoginGateway: React.FC<LoginGatewayProps> = ({ onBackToWelcome }) =
                             </button>
                             <button
                               type="button"
-                              disabled={regSubmitting || regResendCooldown > 0}
+                              disabled={regSubmitting}
                               onClick={() =>
                                 void handleResendRegistrationOTP(
                                   regOtpChallenge.channel === 'email' ? 'phone' : 'email'
@@ -1330,7 +1342,7 @@ export const LoginGateway: React.FC<LoginGatewayProps> = ({ onBackToWelcome }) =
                                 type="tel"
                                 value={regPhone}
                                 onChange={(e) => setRegPhone(e.target.value)}
-                                placeholder="+234 801 234 5678"
+                                placeholder="0801 234 5678 or +234 801 234 5678"
                                 className="w-full px-3 py-2 font-mono-tabular text-sm border vr-control"
                                 style={inputStyle}
                                 required
@@ -1434,6 +1446,11 @@ export const LoginGateway: React.FC<LoginGatewayProps> = ({ onBackToWelcome }) =
                                 Phone SMS
                               </button>
                             </div>
+                            {regOtpChannel === 'phone' && (
+                              <p className="text-[11px] mt-1.5" style={{ color: 'var(--text-muted)' }}>
+                                Local 080/081/070/090 numbers are converted to +234 automatically. Without Twilio secrets, the verification code appears on screen.
+                              </p>
+                            )}
                           </div>
 
                           {regError && (

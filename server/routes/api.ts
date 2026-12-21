@@ -29,6 +29,8 @@ import {
   dispatchRegistrationOTP,
   getPendingRegistration,
   invalidateOTPChallenge,
+  isValidPhone,
+  normalizePhone,
   savePendingRegistration,
   verifyOTPChallenge,
 } from '../totp.ts';
@@ -112,17 +114,6 @@ function requireRole(...roles: TokenRole[]) {
 
 function safeStr(value: unknown, maxLen = 200): string {
   return typeof value === 'string' ? value.trim().slice(0, maxLen) : '';
-}
-
-function normalizePhone(raw: string): string {
-  const cleaned = raw.trim().replace(/[^\d+]/g, '');
-  if (cleaned.startsWith('00')) return `+${cleaned.slice(2)}`;
-  return cleaned;
-}
-
-function isValidPhone(normalized: string): boolean {
-  const digits = normalized.replace(/\D/g, '');
-  return /^\+?\d{7,15}$/.test(normalized) && digits.length >= 7 && digits.length <= 15;
 }
 
 function isValidEmail(email: string): boolean {
@@ -550,7 +541,7 @@ apiRouter.post('/auth/student/register/start', authLimiter, otpLimiter, async (r
     return;
   }
   if (!phone || !isValidPhone(phone)) {
-    res.status(400).json({ error: 'Please enter a valid phone number (7–15 digits, include country code if possible).' });
+    res.status(400).json({ error: 'Enter a valid phone number (e.g. 0801 234 5678 or +234 801 234 5678).' });
     return;
   }
   if (password.length < 8 || password.length > 128) {
@@ -636,11 +627,17 @@ apiRouter.post('/auth/student/register/resend', otpLimiter, async (req, res) => 
     res.status(404).json({ error: 'Registration session expired. Please submit your details again.' });
     return;
   }
-  if (pending.resendCount >= 4) {
+  const nextChannelRaw = safeStr(req.body?.otpChannel, 10).toLowerCase();
+  const nextChannel: OTPChannel =
+    nextChannelRaw === 'phone' || nextChannelRaw === 'email' ? nextChannelRaw : pending.channel;
+  const isChannelSwitch = nextChannel !== pending.channel;
+
+  if (pending.resendCount >= 6) {
     res.status(429).json({ error: 'Maximum OTP resend limit reached. Please restart registration.' });
     return;
   }
-  const waitMs = 20_000 - (Date.now() - pending.lastSentAt);
+  const cooldownMs = isChannelSwitch ? 2_000 : 20_000;
+  const waitMs = cooldownMs - (Date.now() - pending.lastSentAt);
   if (waitMs > 0) {
     res.status(429).json({
       error: `Please wait ${Math.ceil(waitMs / 1000)}s before requesting another code.`,
@@ -648,10 +645,6 @@ apiRouter.post('/auth/student/register/resend', otpLimiter, async (req, res) => 
     });
     return;
   }
-
-  const nextChannelRaw = safeStr(req.body?.otpChannel, 10).toLowerCase();
-  const nextChannel: OTPChannel =
-    nextChannelRaw === 'phone' || nextChannelRaw === 'email' ? nextChannelRaw : pending.channel;
 
   // Invalidate old code and issue a brand-new challenge bound to the same pending student
   invalidateOTPChallenge(challengeId);
