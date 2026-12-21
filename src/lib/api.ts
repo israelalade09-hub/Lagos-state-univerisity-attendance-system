@@ -262,7 +262,28 @@ export const STUDENT_SEED_BY_ID: Record<string, number> = {
   'u-stu-7': 67,
 };
 
+export interface CampusSessionSummary {
+  id: string;
+  courseCode: string;
+  title: string;
+  section: string;
+  room: string;
+  status: 'scheduled' | 'live' | 'completed' | 'cancelled' | 'cancelled_midway';
+  scheduledStart: string;
+  scheduledEnd: string;
+  beaconLat: number;
+  beaconLng: number;
+}
+
+export interface CampusSummaryResponse {
+  campusName: string;
+  shortLocation: string;
+  sessions: CampusSessionSummary[];
+}
+
 export const api = {
+  getCampusSummary: () => request<CampusSummaryResponse>('/campus/summary'),
+
   getAuthStatus: () => request<AuthStatusResponse>('/auth/status'),
 
   setupITAdmin: (password: string, confirmPassword: string, name?: string, email?: string) =>

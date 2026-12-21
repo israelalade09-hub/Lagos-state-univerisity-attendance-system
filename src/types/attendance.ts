@@ -66,6 +66,8 @@ export interface CourseSession {
   teacherName: string;
   room: string;
   beaconUuid: string;
+  beaconLat?: number;
+  beaconLng?: number;
   scheduledStart: string;
   scheduledEnd: string;
   durationMinutes: number;

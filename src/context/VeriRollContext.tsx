@@ -438,8 +438,10 @@ export const VeriRollProvider: React.FC<{ children: React.ReactNode }> = ({
         const res = await api.deleteAccount(userId);
         await refreshBootstrap();
         await refreshAdminHealth();
+        const roleLabel =
+          res.deletedRole.charAt(0).toUpperCase() + res.deletedRole.slice(1);
         pushToast(
-          `${res.deletedRole.toUpperCase()} account deleted`,
+          `${roleLabel} account deleted`,
           `${res.deletedEmail} and login credentials removed from database.`,
           'neutral'
         );
@@ -490,7 +492,7 @@ export const VeriRollProvider: React.FC<{ children: React.ReactNode }> = ({
         await refreshBootstrap();
         pushToast(
           'IT support view active',
-          `Viewing ${res.user.name} (${res.user.role} · ${res.user.email}).`,
+          `Viewing ${res.user.name} (${res.user.role}, ${res.user.email}).`,
           'neutral'
         );
         return { ok: true };

@@ -1,80 +1,56 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
-  Ban,
-  CheckCircle2,
-  ChevronRight,
-  Clock,
-  HelpCircle,
+  Camera,
+  Check,
   History,
+  Info,
   MapPin,
   QrCode,
   Radio,
   RefreshCw,
   ShieldAlert,
-  ShieldCheck,
   Smartphone,
   Trash2,
   UserCheck,
-  X,
 } from 'lucide-react';
 import { api, makeEmbeddingVector, STUDENT_SEED_BY_ID } from '../lib/api';
 import { useVeriRoll } from '../context/VeriRollContext';
-import { AttendanceRecord, CourseSession } from '../types/attendance';
+import { AttendanceStatus } from '../types/attendance';
 import { TopBar } from './TopBar';
 import { WebcamPreview } from './WebcamPreview';
+import { StatusStamp, VerificationDotBoard } from './StatusStamp';
+import type { CheckStepState, StampTone } from './StatusStamp';
+import { CampusLocationMap } from './CampusLocationMap';
 
-type StudentTab = 'home' | 'history' | 'device';
-type CheckInStep = 1 | 2 | 3 | 4;
+type StudentTab = 'checkin' | 'enroll' | 'rebind' | 'history';
 
-interface FailureState {
-  step: CheckInStep;
-  title: string;
-  message: string;
-  actionLabel: string;
-  flagType?: 'device_mismatch' | 'face_fail' | 'qr_replay';
-}
+const SIMILARITY_THRESHOLD = 0.85;
 
-function formatTime(iso: string): string {
-  return new Date(iso).toLocaleTimeString([], {
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
-
-function formatDate(iso: string): string {
-  return new Date(iso).toLocaleDateString([], {
-    month: 'short',
-    day: 'numeric',
-  });
-}
-
-function statusMeta(status: AttendanceRecord['status'] | 'cancelled') {
+function statusStampProps(status: AttendanceStatus): { tone: StampTone; label: string; glyph: string } {
   switch (status) {
     case 'present':
-      return { label: 'Present', color: 'var(--status-ok)' };
+      return { tone: 'verified', label: 'Present', glyph: '●' };
     case 'manual_override':
-      return { label: 'Manual override', color: 'var(--accent-text)' };
+      return { tone: 'gold', label: 'Override', glyph: '◆' };
     case 'manual_verification':
-      return { label: 'Manual verification', color: 'var(--accent-text)' };
+      return { tone: 'verified', label: 'Manual', glyph: '●' };
     case 'flagged':
-      return { label: 'Flagged for review', color: 'var(--status-warn)' };
-    case 'absent':
-      return { label: 'Absent', color: 'var(--status-err)' };
-    case 'cancelled':
-      return { label: 'Excluded · Cancelled', color: 'var(--text-muted)' };
+      return { tone: 'amber', label: 'Flagged', glyph: '▲' };
+    default:
+      return { tone: 'alert', label: 'Absent', glyph: '✕' };
   }
 }
 
 export const StudentPortal: React.FC = () => {
   const {
     state,
-    qrSecondsLeft,
+    qrToken,
     canReturnToIT,
     exitITSupportView,
-    refreshBootstrap,
     pushToast,
+    refreshBootstrap,
     clearPendingRebindRedirect,
     requestManualVerification,
     respondToReverify,
@@ -82,2024 +58,1576 @@ export const StudentPortal: React.FC = () => {
     requestDataDeletion,
   } = useVeriRoll();
 
-  const auth = state.authSession!;
   const currentUser = useMemo(
-    () => state.users.find((u) => u.id === auth.userId) ?? null,
-    [state.users, auth.userId]
+    () =>
+      state.users.find((u) => u.id === state.authSession?.userId) ??
+      state.users.find((u) => u.role === 'student')!,
+    [state.users, state.authSession?.userId]
   );
 
-  const [tab, setTab] = useState<StudentTab>(
-    state.pendingRebindRedirect ? 'device' : 'home'
+  const showDeviceRebindTab = Boolean(
+    state.pendingRebindRedirect ||
+      state.authSession?.deviceMatchStatus === 'unrecognized'
   );
-  const [checkInOpen, setCheckInOpen] = useState(false);
-  const [step, setStep] = useState<CheckInStep>(1);
-  const [livenessPhase, setLivenessPhase] = useState<'look' | 'blink' | 'done'>('look');
-  const [faceScore, setFaceScore] = useState<number | null>(null);
-  const [failure, setFailure] = useState<FailureState | null>(null);
-  const [helpOpen, setHelpOpen] = useState(false);
-  const [manualNote, setManualNote] = useState('');
-  const [historyDetail, setHistoryDetail] = useState<{
-    session: CourseSession;
-    record: AttendanceRecord | null;
-  } | null>(null);
 
-  // Subtle test toggles inside the check-in flow so evaluators can test real error paths
+  const [tab, setTab] = useState<StudentTab>(() =>
+    showDeviceRebindTab ? 'rebind' : 'checkin'
+  );
+  const [nowTick, setNowTick] = useState<number>(Date.now());
+
+  // 4-step Check-In state
+  const [checkInStarted, setCheckInStarted] = useState(false);
   const [flowId, setFlowId] = useState<string | null>(null);
-  const [redeemedQrId, setRedeemedQrId] = useState<string | null>(null);
-  const [nearRoom, setNearRoom] = useState(true);
-  const [simExpiredQr, setSimExpiredQr] = useState(false);
-  const [simDeviceMismatch, setSimDeviceMismatch] = useState(false);
-  const [bgLocStatus, setBgLocStatus] = useState<'idle' | 'checking' | 'verified' | 'failed'>('idle');
-  const [bgLocDetail, setBgLocDetail] = useState('');
-  const [bgLocMethod, setBgLocMethod] = useState('BLE verified');
-  const faceVerifiedRef = useRef(false);
-  const bgLocStatusRef = useRef<'idle' | 'checking' | 'verified' | 'failed'>('idle');
-  const bgLocErrorRef = useRef<string>('');
-
-  // Device Re-Bind state
-  const [rebindOpen, setRebindOpen] = useState(state.pendingRebindRedirect);
-  const [rebindStep, setRebindStep] = useState<'intro' | 'face' | 'otp' | 'escalated' | 'done'>('intro');
-  const [rebindFails, setRebindFails] = useState(0);
-  const [rebindChallengeId, setRebindChallengeId] = useState('');
-  const [rebindPreviewCode, setRebindPreviewCode] = useState('');
-  const [otpInput, setOtpInput] = useState('');
-  const [otpError, setOtpError] = useState('');
-  const [newDeviceLabel, setNewDeviceLabel] = useState('iPhone 16 Pro · iOS 18');
+  const [stepIndex, setStepIndex] = useState<number>(1);
+  const [faceDone, setFaceDone] = useState(false);
+  const [faceScore, setFaceScore] = useState<number | null>(null);
+  const [faceFailedOnce, setFaceFailedOnce] = useState(false);
+  const [qrDone, setQrDone] = useState(false);
+  const [scannedTokenId, setScannedTokenId] = useState<string | null>(null);
+  const [qrScanError, setQrScanError] = useState('');
+  const [manualQrInput, setManualQrInput] = useState('');
+  const [locDone, setLocDone] = useState(false);
+  const [deviceDone, setDeviceDone] = useState(false);
+  const [deviceMismatchBlocked, setDeviceMismatchBlocked] = useState(false);
+  const [manualNote, setManualNote] = useState('');
+  const [showManualSheet, setShowManualSheet] = useState(false);
+  const [busyStep, setBusyStep] = useState(false);
+  const [isDegradedFlow, setIsDegradedFlow] = useState(false);
 
   // Enrollment state
-  const [enrollOpen, setEnrollOpen] = useState(false);
-  const [consentChecked, setConsentChecked] = useState(false);
-  const [enrollDeviceLabel, setEnrollDeviceLabel] = useState('iPhone 15 Pro · iOS 18');
+  const [consentAccepted, setConsentAccepted] = useState(false);
+  const [enrollDeviceLabel, setEnrollDeviceLabel] = useState('iPhone 15 Pro (iOS 18)');
+  const [capturingEnroll, setCapturingEnroll] = useState(false);
 
-  // Re-verify countdown tick
-  const [revSecondsLeft, setRevSecondsLeft] = useState(60);
-  const activeReverify =
-    state.reverifyPrompt &&
-    state.reverifyPrompt.status === 'active' &&
-    state.reverifyPrompt.targetUserId === auth.userId
-      ? state.reverifyPrompt
-      : null;
+  // Device Re-Bind state
+  const [rebindNewLabel, setRebindNewLabel] = useState('Pixel 9 Pro (Android 15)');
+  const [rebindOtpChallengeId, setRebindOtpChallengeId] = useState<string | null>(null);
+  const [rebindOtpPreview, setRebindOtpPreview] = useState('');
+  const [rebindOtpInput, setRebindOtpInput] = useState('');
+  const [rebindOtpSent, setRebindOtpSent] = useState(false);
+  const [rebindFaceFails, setRebindFaceFails] = useState(0);
+  const [rebindFaceMatched, setRebindFaceMatched] = useState(false);
+  const [rebindBusy, setRebindBusy] = useState(false);
 
   useEffect(() => {
-    if (!activeReverify) return;
-    const update = () => {
-      setRevSecondsLeft(
-        Math.max(0, Math.ceil((activeReverify.expiresAt - Date.now()) / 1000))
-      );
-    };
-    update();
-    const id = window.setInterval(update, 1000);
+    const id = window.setInterval(() => setNowTick(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [activeReverify]);
+  }, []);
 
   useEffect(() => {
     if (state.pendingRebindRedirect) {
-      setTab('device');
-      setRebindOpen(true);
-      setRebindStep('intro');
-    }
-  }, [state.pendingRebindRedirect]);
-
-  const studentSessions = useMemo(
-    () =>
-      state.sessions.filter((s) => s.enrolledStudentIds.includes(auth.userId)),
-    [state.sessions, auth.userId]
-  );
-
-  // Pick live session first, then most relevant upcoming/cancelled session
-  const primarySession = useMemo(() => {
-    return (
-      studentSessions.find((s) => s.status === 'live') ??
-      studentSessions.find((s) => s.status === 'scheduled') ??
-      studentSessions.find((s) => s.status === 'cancelled') ??
-      studentSessions[0] ??
-      null
-    );
-  }, [studentSessions]);
-
-  const todayRecord = useMemo(() => {
-    if (!primarySession) return null;
-    return (
-      state.attendance.find(
-        (a) => a.sessionId === primarySession.id && a.userId === auth.userId
-      ) ?? null
-    );
-  }, [state.attendance, primarySession, auth.userId]);
-
-  const runBackgroundProximity = useCallback(
-    async (activeFlowId: string, advanceIfFaceDone: boolean): Promise<boolean> => {
-      if (!primarySession) return false;
-      bgLocStatusRef.current = 'checking';
-      bgLocErrorRef.current = '';
-      setBgLocStatus('checking');
-      setBgLocDetail(`Checking ${primarySession.room} in background…`);
-      try {
-        const res = await api.verifyCheckInLocation(
-          activeFlowId,
-          nearRoom ? primarySession.beaconUuid : null
-        );
-        bgLocStatusRef.current = 'verified';
-        setBgLocStatus('verified');
-        setBgLocMethod(res.method === 'ble_beacon' ? 'BLE verified (bg)' : 'GPS verified (bg)');
-        setBgLocDetail(`Room verified (${primarySession.room})`);
-        if (advanceIfFaceDone && faceVerifiedRef.current) {
-          setStep(2);
-        }
-        return true;
-      } catch (err) {
-        const msg =
-          err instanceof Error
-            ? err.message
-            : `Move within ${state.policySettings.beaconRadiusMeters} meters of ${primarySession.room}.`;
-        bgLocStatusRef.current = 'failed';
-        bgLocErrorRef.current = msg;
-        setBgLocStatus('failed');
-        setBgLocDetail(msg);
-        if (advanceIfFaceDone && faceVerifiedRef.current) {
-          setFailure({
-            step: 1,
-            title: 'We couldn’t verify your location',
-            message: msg,
-            actionLabel: 'Retry location',
-          });
-        }
-        return false;
-      }
-    },
-    [primarySession, nearRoom, state.policySettings.beaconRadiusMeters]
-  );
-
-  const startCheckIn = async () => {
-    if (!primarySession || primarySession.status !== 'live') return;
-    setFailure(null);
-    setSimExpiredQr(false);
-    setSimDeviceMismatch(false);
-    setLivenessPhase('look');
-    setFaceScore(null);
-    setRedeemedQrId(null);
-    faceVerifiedRef.current = false;
-    bgLocStatusRef.current = 'idle';
-    bgLocErrorRef.current = '';
-    setBgLocStatus('idle');
-    setBgLocDetail('');
-
-    try {
-      const challenge = await api.startCheckInChallenge(primarySession.id);
-      setFlowId(challenge.flowId);
-      setCheckInOpen(true);
-
-      if (challenge.degradedMode) {
-        // Server marks face step as bypassed in graceful degradation mode; run proximity in background on QR step
-        await api.verifyCheckInFace(challenge.flowId);
-        faceVerifiedRef.current = true;
-        setStep(2);
-        void runBackgroundProximity(challenge.flowId, false);
-      } else {
-        setStep(1);
-        // Kick off room beacon / GPS proximity immediately in the background during facial verification
-        void runBackgroundProximity(challenge.flowId, true);
-      }
-    } catch (err) {
-      pushToast('Cannot start check-in', err instanceof Error ? err.message : undefined, 'warn');
-    }
-  };
-
-  const runFaceVerification = async (simulateFail = false) => {
-    if (!flowId) return;
-    setLivenessPhase('blink');
-    try {
-      const seed = STUDENT_SEED_BY_ID[auth.userId] ?? 19;
-      const vector = simulateFail ? makeEmbeddingVector(seed + 17) : makeEmbeddingVector(seed);
-      const res = await api.verifyCheckInFace(flowId, vector, simulateFail);
-      setFaceScore(res.faceScore);
-      faceVerifiedRef.current = true;
-      setLivenessPhase('done');
-
-      if (bgLocStatusRef.current === 'verified') {
-        window.setTimeout(() => setStep(2), 350);
-      } else if (bgLocStatusRef.current === 'failed') {
-        setFailure({
-          step: 1,
-          title: 'We couldn’t verify your location',
-          message:
-            bgLocErrorRef.current ||
-            `Move within ${state.policySettings.beaconRadiusMeters} meters of ${primarySession?.room ?? 'the classroom'}.`,
-          actionLabel: 'Retry location',
-        });
-      }
-      // If still 'checking', runBackgroundProximity auto-advances when it resolves
-    } catch (err) {
-      await refreshBootstrap();
-      faceVerifiedRef.current = false;
-      setLivenessPhase('look');
-      setFailure({
-        step: 1,
-        title: 'We couldn’t confirm your face',
-        message:
-          err instanceof Error
-            ? err.message
-            : 'Try facing even lighting and removing sunglasses or hats.',
-        actionLabel: 'Try again',
-        flagType: 'face_fail',
-      });
-    }
-  };
-
-  const runQrScan = async () => {
-    if (!flowId || !primarySession) return;
-    // Ensure background location finished before redeeming QR
-    if (bgLocStatusRef.current !== 'verified') {
-      const locOk = await runBackgroundProximity(flowId, false);
-      if (!locOk) {
-        setFailure({
-          step: 2,
-          title: 'We couldn’t verify your location',
-          message:
-            bgLocErrorRef.current ||
-            `Move within ${state.policySettings.beaconRadiusMeters} meters of ${primarySession.room}.`,
-          actionLabel: 'Retry location',
-        });
-        return;
-      }
-    }
-
-    try {
-      const res = await api.verifyCheckInQR(flowId, {
-        useActiveProjectorToken: true,
-        simulateReplay: simExpiredQr,
-      });
-      setRedeemedQrId(res.qrTokenId);
-    } catch (err) {
-      await refreshBootstrap();
-      setFailure({
-        step: 2,
-        title: 'Code expired — scan the new one on screen',
-        message:
-          err instanceof Error
-            ? err.message
-            : 'QR codes refresh every few seconds to prevent screenshot sharing.',
-        actionLabel: 'Scan current code',
-        flagType: 'qr_replay',
-      });
-      return;
-    }
-
-    // Immediately finalize device-binding check right after QR redemption (no extra location wait screen!)
-    try {
-      await api.finalizeCheckIn(flowId, `veriroll-bound-${auth.userId}`, simDeviceMismatch);
-      await refreshBootstrap();
-      pushToast('Marked present', `${primarySession.courseCode} attendance recorded.`, 'ok');
-      setStep(3);
-    } catch (err) {
-      await refreshBootstrap();
-      setFailure({
-        step: 3,
-        title: 'Unrecognized device blocked',
-        message:
-          err instanceof Error
-            ? err.message
-            : 'For your security, your account is bound to one registered phone.',
-        actionLabel: 'Go to Device Re-Bind',
-        flagType: 'device_mismatch',
-      });
-    }
-  };
-
-  // Auto-dismiss confirmation screen after 4.5 seconds if user doesn't tap Done
-  useEffect(() => {
-    if (checkInOpen && step === 3 && !failure) {
-      const id = window.setTimeout(() => {
-        setCheckInOpen(false);
-      }, 4500);
-      return () => window.clearTimeout(id);
-    }
-  }, [checkInOpen, step, failure]);
-
-  const handleRebindFaceAttempt = async (shouldFail: boolean) => {
-    if (shouldFail) {
-      const next = rebindFails + 1;
-      setRebindFails(next);
-      if (next >= 2) {
-        try {
-          await api.submitRebindRequest({
-            newDeviceLabel,
-            deviceFingerprint: `veriroll-rebind-${auth.userId}-${Date.now()}`,
-            method: 'admin_manual',
-            failedFaceAttempts: next,
-          });
-          await refreshBootstrap();
-          pushToast('Sent to IT for approval', 'IT will review your identity and approve the transfer.', 'warn');
-        } catch (err) {
-          pushToast('Escalation failed', err instanceof Error ? err.message : undefined, 'err');
-        }
-        setRebindStep('escalated');
-      }
-    } else {
-      try {
-        const otp = await api.requestRebindOTP();
-        setRebindChallengeId(otp.challengeId);
-        setRebindPreviewCode(otp.previewCode);
-        setOtpInput('');
-        setOtpError('');
-        setRebindStep('otp');
-      } catch (err) {
-        pushToast('OTP unavailable', err instanceof Error ? err.message : undefined, 'err');
-      }
-    }
-  };
-
-  const handleRebindOtpSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      await api.submitRebindRequest({
-        newDeviceLabel,
-        deviceFingerprint: `veriroll-bound-${auth.userId}`,
-        method: 'face_plus_otp',
-        failedFaceAttempts: rebindFails,
-        challengeId: rebindChallengeId,
-        otpCode: otpInput.trim(),
-      });
-      await refreshBootstrap();
-      setOtpError('');
-      setRebindStep('done');
+      setTab('rebind');
       clearPendingRebindRedirect();
-      pushToast('New device bound', 'Your old device has been invalidated.', 'ok');
+    }
+  }, [state.pendingRebindRedirect, clearPendingRebindRedirect]);
+
+  useEffect(() => {
+    if (!showDeviceRebindTab && tab === 'rebind') {
+      setTab('checkin');
+    }
+  }, [showDeviceRebindTab, tab]);
+
+  if (!currentUser) {
+    return null;
+  }
+
+  const mySessions = useMemo(
+    () =>
+      state.sessions.filter((s) =>
+        s.enrolledStudentIds.includes(currentUser.id)
+      ),
+    [state.sessions, currentUser.id]
+  );
+
+  const liveSession = useMemo(
+    () => mySessions.find((s) => s.status === 'live') ?? null,
+    [mySessions]
+  );
+
+  const campusVenues = useMemo(
+    () =>
+      mySessions
+        .filter(
+          (s) =>
+            (s.status === 'live' || s.status === 'scheduled') &&
+            typeof s.beaconLat === 'number' &&
+            typeof s.beaconLng === 'number'
+        )
+        .map((s) => ({
+          id: s.id,
+          courseCode: s.courseCode,
+          title: s.title,
+          room: s.room,
+          status: s.status,
+          lat: s.beaconLat as number,
+          lng: s.beaconLng as number,
+        })),
+    [mySessions]
+  );
+
+  const cancelledSessionNotice = useMemo(
+    () =>
+      mySessions.find(
+        (s) => s.status === 'cancelled' || s.status === 'cancelled_midway'
+      ) ?? null,
+    [mySessions]
+  );
+
+  const myLiveRecord = useMemo(
+    () =>
+      liveSession
+        ? state.attendance.find(
+            (a) => a.sessionId === liveSession.id && a.userId === currentUser.id
+          ) ?? null
+        : null,
+    [liveSession, state.attendance, currentUser.id]
+  );
+
+  const degradedMode = state.policySettings.gracefulDegradationQrLocationOnly;
+  const isEnrolled = currentUser.embeddingStatus === 'active';
+  const myRebindRequests = state.rebindRequests.filter(
+    (r) => r.userId === currentUser.id
+  );
+  const activeReverify =
+    state.reverifyPrompt &&
+    state.reverifyPrompt.targetUserId === currentUser.id &&
+    state.reverifyPrompt.status === 'active'
+      ? state.reverifyPrompt
+      : null;
+
+  const reverifySecondsLeft = activeReverify
+    ? Math.max(0, Math.ceil((activeReverify.expiresAt - nowTick) / 1000))
+    : 0;
+
+  // Compute attendance history rows (cancelled occurrences excluded from denominator)
+  const historyRows = useMemo(() => {
+    return mySessions.map((ses) => {
+      const rec = state.attendance.find(
+        (a) => a.sessionId === ses.id && a.userId === currentUser.id
+      );
+      return { session: ses, record: rec };
+    });
+  }, [mySessions, state.attendance, currentUser.id]);
+
+  const countedSessions = historyRows.filter(
+    (r) => r.session.status === 'completed' || r.session.status === 'live'
+  );
+  const presentCount = countedSessions.filter(
+    (r) =>
+      r.record &&
+      (r.record.status === 'present' ||
+        r.record.status === 'manual_override' ||
+        r.record.status === 'manual_verification')
+  ).length;
+
+  const resetFlow = () => {
+    setCheckInStarted(false);
+    setFlowId(null);
+    setStepIndex(1);
+    setFaceDone(false);
+    setFaceScore(null);
+    setFaceFailedOnce(false);
+    setQrDone(false);
+    setScannedTokenId(null);
+    setQrScanError('');
+    setManualQrInput('');
+    setLocDone(false);
+    setDeviceDone(false);
+    setDeviceMismatchBlocked(false);
+    setIsDegradedFlow(false);
+  };
+
+  const handleStartCheckIn = async () => {
+    if (!liveSession) return;
+    setBusyStep(true);
+    try {
+      const challenge = await api.startCheckInChallenge(liveSession.id);
+      setFlowId(challenge.flowId);
+      setIsDegradedFlow(challenge.degradedMode);
+      setCheckInStarted(true);
+      setStepIndex(challenge.degradedMode ? 2 : 1);
+      setFaceDone(challenge.degradedMode);
+      setFaceScore(null);
+      setFaceFailedOnce(false);
+      setQrDone(false);
+      setScannedTokenId(null);
+      setQrScanError('');
+      setLocDone(false);
+      setDeviceDone(false);
+      setDeviceMismatchBlocked(false);
     } catch (err) {
-      setOtpError(err instanceof Error ? err.message : 'Invalid verification code.');
+      pushToast(
+        'Cannot start check-in',
+        err instanceof Error ? err.message : undefined,
+        'err'
+      );
+    } finally {
+      setBusyStep(false);
     }
   };
 
-  const canCheckIn =
-    Boolean(primarySession && primarySession.status === 'live') &&
-    nearRoom &&
-    currentUser?.embeddingStatus === 'active' &&
-    (!todayRecord || todayRecord.status === 'flagged');
+  const runFaceCheck = async (simulateFail = false) => {
+    if (!flowId) return;
+    setBusyStep(true);
+    try {
+      const seed = STUDENT_SEED_BY_ID[currentUser.id] ?? 11;
+      const embedding = simulateFail ? undefined : makeEmbeddingVector(seed);
+      const res = await api.verifyCheckInFace(flowId, embedding, simulateFail);
+      setFaceScore(res.faceScore);
+      setFaceDone(true);
+      setFaceFailedOnce(false);
+      setStepIndex(2);
+    } catch (err) {
+      setFaceFailedOnce(true);
+      pushToast(
+        'Face liveness below threshold',
+        err instanceof Error ? err.message : `Minimum cosine ${SIMILARITY_THRESHOLD.toFixed(2)} required.`,
+        'warn'
+      );
+    } finally {
+      setBusyStep(false);
+    }
+  };
 
-  const centerNav = [
-    { label: 'Check In', onClick: () => setTab('home'), active: tab === 'home' },
-    { label: 'History', onClick: () => setTab('history'), active: tab === 'history' },
-    { label: 'Device & Bio', onClick: () => setTab('device'), active: tab === 'device' },
+  const runQRScan = async (simulateReplay = false) => {
+    if (!flowId) return;
+    setQrScanError('');
+    setBusyStep(true);
+    try {
+      const opts = manualQrInput.trim()
+        ? { qrPayload: manualQrInput.trim(), simulateReplay }
+        : { useActiveProjectorToken: true, simulateReplay };
+      const res = await api.verifyCheckInQR(flowId, opts);
+      setScannedTokenId(res.qrTokenId);
+      setQrDone(true);
+      setStepIndex(3);
+    } catch (err) {
+      setQrScanError(
+        err instanceof Error ? err.message : 'Expired or replayed QR token rejected.'
+      );
+      pushToast('QR token rejected', 'Single-use or expiration check failed.', 'err');
+    } finally {
+      setBusyStep(false);
+    }
+  };
+
+  const runLocationCheck = async () => {
+    if (!flowId || !liveSession) return;
+    setBusyStep(true);
+    try {
+      await api.verifyCheckInLocation(flowId, liveSession.beaconUuid);
+      setLocDone(true);
+      setStepIndex(4);
+    } catch (err) {
+      pushToast(
+        'Location check failed',
+        err instanceof Error ? err.message : 'Ensure you are inside the lecture hall.',
+        'err'
+      );
+    } finally {
+      setBusyStep(false);
+    }
+  };
+
+  const runDeviceFinalize = async (simulateMismatch = false) => {
+    if (!flowId) return;
+    setBusyStep(true);
+    try {
+      await api.finalizeCheckIn(
+        flowId,
+        `veriroll-bound-${currentUser.id}`,
+        simulateMismatch
+      );
+      setDeviceDone(true);
+      setDeviceMismatchBlocked(false);
+      await refreshBootstrap();
+      pushToast(
+        'Attendance pass stamped',
+        `Recorded in ${liveSession?.courseCode ?? 'lecture'}.`,
+        'ok'
+      );
+    } catch (err) {
+      if (simulateMismatch) {
+        setDeviceMismatchBlocked(true);
+      }
+      await refreshBootstrap();
+      pushToast(
+        'Device mismatch flagged',
+        err instanceof Error ? err.message : 'Hardware binding mismatch.',
+        'err'
+      );
+    } finally {
+      setBusyStep(false);
+    }
+  };
+
+  const handleManualRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!liveSession) return;
+    await requestManualVerification(
+      liveSession.id,
+      manualNote || 'Student submitted fallback manual verification.'
+    );
+    setShowManualSheet(false);
+    setManualNote('');
+  };
+
+  const handleCompleteEnrollment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!consentAccepted) return;
+    setCapturingEnroll(true);
+    await submitEnrollment(enrollDeviceLabel);
+    setCapturingEnroll(false);
+  };
+
+  const handleSendRebindOTP = async () => {
+    setRebindBusy(true);
+    try {
+      const res = await api.requestRebindOTP();
+      setRebindOtpChallengeId(res.challengeId);
+      setRebindOtpPreview(res.previewCode);
+      setRebindOtpSent(true);
+      pushToast('One-time code sent', `Dispatched to ${res.email}.`, 'ok');
+    } catch (err) {
+      pushToast('Unable to send OTP', err instanceof Error ? err.message : undefined, 'err');
+    } finally {
+      setRebindBusy(false);
+    }
+  };
+
+  const handleRebindSubmit = async (method: 'face_plus_otp' | 'admin_manual') => {
+    setRebindBusy(true);
+    try {
+      const res = await api.submitRebindRequest({
+        newDeviceLabel: rebindNewLabel,
+        deviceFingerprint: `veriroll-bound-${currentUser.id}`,
+        method,
+        failedFaceAttempts: rebindFaceFails,
+        challengeId: rebindOtpChallengeId ?? undefined,
+        otpCode: rebindOtpInput.trim() || undefined,
+      });
+      await refreshBootstrap();
+      pushToast(
+        res.approved ? 'Device binding transferred' : 'Submitted to IT queue',
+        res.approved
+          ? `${rebindNewLabel} verified with face and email OTP.`
+          : 'IT Administrator review ticket created.',
+        res.approved ? 'ok' : 'neutral'
+      );
+      if (res.approved) {
+        setTab('checkin');
+      }
+    } catch (err) {
+      pushToast('Re-bind request error', err instanceof Error ? err.message : undefined, 'err');
+    } finally {
+      setRebindBusy(false);
+    }
+  };
+
+  // Compute live 4-factor verification dot board states
+  const fourFactorBoard = useMemo(() => {
+    const faceState: CheckStepState = isDegradedFlow || degradedMode
+      ? 'skipped'
+      : myLiveRecord
+      ? myLiveRecord.faceMatchScore !== null
+        ? 'done'
+        : 'skipped'
+      : faceDone
+      ? 'done'
+      : faceFailedOnce
+      ? 'flagged'
+      : checkInStarted && stepIndex === 1
+      ? 'active'
+      : 'idle';
+
+    const qrState: CheckStepState = myLiveRecord
+      ? myLiveRecord.qrTokenId
+        ? 'done'
+        : 'idle'
+      : qrDone
+      ? 'done'
+      : checkInStarted && stepIndex === 2
+      ? 'active'
+      : 'idle';
+
+    const locState: CheckStepState = myLiveRecord
+      ? myLiveRecord.locationVerified
+        ? 'done'
+        : 'flagged'
+      : locDone
+      ? 'done'
+      : checkInStarted && stepIndex === 3
+      ? 'active'
+      : 'idle';
+
+    const devState: CheckStepState = myLiveRecord
+      ? myLiveRecord.deviceVerified
+        ? 'done'
+        : 'flagged'
+      : deviceDone
+      ? 'done'
+      : deviceMismatchBlocked
+      ? 'flagged'
+      : checkInStarted && stepIndex === 4
+      ? 'active'
+      : 'idle';
+
+    return [
+      { key: 'face' as const, label: 'face', state: faceState },
+      { key: 'qr' as const, label: 'QR', state: qrState },
+      { key: 'location' as const, label: 'location', state: locState },
+      { key: 'device' as const, label: 'device', state: devState },
+    ];
+  }, [
+    isDegradedFlow,
+    degradedMode,
+    myLiveRecord,
+    faceDone,
+    faceFailedOnce,
+    qrDone,
+    locDone,
+    deviceDone,
+    deviceMismatchBlocked,
+    checkInStarted,
+    stepIndex,
+  ]);
+
+  const navItems: Array<{ id: StudentTab; label: string; icon: React.ReactNode }> = [
+    { id: 'checkin', label: 'Check in', icon: <UserCheck className="w-4 h-4" /> },
+    { id: 'enroll', label: 'Enrollment', icon: <Camera className="w-4 h-4" /> },
+    ...(showDeviceRebindTab
+      ? [{ id: 'rebind' as const, label: 'Device re-bind', icon: <Smartphone className="w-4 h-4" /> }]
+      : []),
+    { id: 'history', label: 'History', icon: <History className="w-4 h-4" /> },
   ];
 
-  const upcomingSessions = studentSessions.filter(
-    (s) => s.id !== primarySession?.id && (s.status === 'scheduled' || s.status === 'cancelled')
-  );
-
   return (
-    <div className="min-h-dvh flex flex-col pb-safe-nav overflow-x-clip">
-      <TopBar centerLinks={centerNav} />
+    <div
+      className="min-h-screen pb-safe-nav"
+      style={{ backgroundColor: 'var(--bg-canvas)' }}
+    >
+      <TopBar
+        showMenuBelow="md"
+        centerLinks={navItems.map((n) => ({
+          label: n.label,
+          active: tab === n.id,
+          onClick: () => setTab(n.id),
+        }))}
+        contextLabel={`${currentUser.name} — ${currentUser.universityId}`}
+      />
 
-      {(auth.impersonatedBy || canReturnToIT) && (
+      {canReturnToIT && (
         <div
-          className="border-b px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+          className="border-b px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3"
           style={{
-            backgroundColor: 'var(--accent-soft)',
-            borderColor: 'var(--accent)',
-            color: 'var(--text-primary)',
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--foil-gold)',
+            borderLeftWidth: '4px',
+            borderLeftColor: 'var(--foil-gold)',
           }}
         >
-          <div className="flex items-center gap-2 min-w-0">
-            <ShieldCheck className="w-4 h-4 shrink-0" style={{ color: 'var(--accent-text)' }} />
-            <span className="truncate">
-              <strong className="font-semibold">IT Support View</strong> · Viewing{' '}
-              {auth.name} ({auth.email})
-              {auth.impersonatedBy ? ` as ${auth.impersonatedBy.email}` : ''}
-            </span>
-          </div>
-          {canReturnToIT && (
-            <button
-              type="button"
-              onClick={() => void exitITSupportView()}
-              className="h-8 px-3 rounded-lg text-xs font-semibold border cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-              style={{
-                backgroundColor: 'var(--bg-surface)',
-                borderColor: 'var(--border-strong)',
-                color: 'var(--text-primary)',
-              }}
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              Return to IT Console
-            </button>
-          )}
+          <p className="text-xs sm:text-sm" style={{ color: 'var(--text-primary)' }}>
+            IT Support view active for <strong>{currentUser.name}</strong>{' '}
+            <span className="font-mono-tabular">({currentUser.universityId})</span>
+          </p>
+          <button
+            type="button"
+            onClick={() => void exitITSupportView()}
+            className="px-3 py-1.5 vr-btn-primary text-xs inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Return to IT console
+          </button>
         </div>
       )}
 
-      <main className="flex-1 w-full max-w-[1160px] mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-10">
-        {/* Identity strip */}
-        <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
-          <div className="space-y-1">
-            <p
-              className="text-xs font-medium"
-              style={{ color: 'var(--accent-text)' }}
-            >
-              Student Portal · {auth.universityId}
+      {/* Random Mid-Session Re-Verification Modal */}
+      {activeReverify && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="vr-surface max-w-md w-full p-6 space-y-4"
+            style={{ borderColor: 'var(--foil-gold)', borderWidth: '2px' }}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <StatusStamp tone="gold" label="Active re-check" framed />
+                <h2
+                  className="font-display text-lg font-bold mt-2"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  Confirm mid-lecture presence
+                </h2>
+              </div>
+              <span
+                className="font-mono-tabular text-lg font-bold px-2.5 py-1 border"
+                style={{
+                  borderColor: 'var(--foil-gold)',
+                  color: 'var(--accent-text)',
+                }}
+              >
+                {reverifySecondsLeft}s
+              </span>
+            </div>
+
+            <p className="text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+              {activeReverify.triggeredBy} requested a mid-session confirmation for{' '}
+              <strong style={{ color: 'var(--text-primary)' }}>{activeReverify.courseCode}</strong>{' '}
+              in {activeReverify.room}. If it expires, IT will flag the record for review rather than auto-marking absent.
             </p>
+
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <button
+                type="button"
+                onClick={() => void respondToReverify(true)}
+                className="flex-1 py-2.5 px-4 text-sm vr-btn-verify cursor-pointer"
+              >
+                Confirm I am in room
+              </button>
+              <button
+                type="button"
+                onClick={() => void respondToReverify(false)}
+                className="py-2.5 px-4 text-sm border vr-control cursor-pointer"
+                style={{
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                Flag for teacher review
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Main Verified Pass Container */}
+      <main className="max-w-4xl mx-auto px-4 sm:px-6 pt-5 sm:pt-7 space-y-5 text-left">
+        {/* Clean Header Strip (no eyebrow label!) */}
+        <div
+          className="flex flex-wrap items-end justify-between gap-3 pb-4 border-b"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
+          <div>
             <h1
               className="font-display text-2xl sm:text-3xl font-bold tracking-tight"
               style={{ color: 'var(--text-primary)' }}
             >
-              {tab === 'home'
-                ? `Hi, ${auth.name.split(' ')[0]}`
-                : tab === 'history'
-                ? 'Attendance history'
-                : 'Device & biometric profile'}
+              {tab === 'checkin'
+                ? 'Lecture check-in pass'
+                : tab === 'enroll'
+                ? 'Biometric and device enrollment'
+                : tab === 'rebind'
+                ? 'Device re-binding request'
+                : `Attendance history — ${currentUser.universityId}`}
             </h1>
+            <p className="text-sm mt-1 flex flex-wrap items-center gap-x-3 gap-y-1" style={{ color: 'var(--text-secondary)' }}>
+              <span>{currentUser.name}</span>
+              <span>{currentUser.department}</span>
+              {currentUser.level && <span>{currentUser.level}</span>}
+              <span className="font-mono-tabular">{currentUser.universityId}</span>
+            </p>
           </div>
 
-          <div
-            className="text-xs font-mono-tabular flex flex-wrap items-center gap-2"
-            style={{ color: 'var(--text-muted)' }}
-          >
-            <span>
-              {auth.deviceMatchStatus === 'verified'
-                ? 'Bound device verified'
-                : 'Unrecognized device'}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              {currentUser?.embeddingStatus === 'active'
-                ? 'Vector enrolled'
-                : currentUser?.embeddingStatus === 'deleted'
-                ? 'Biometrics deleted'
-                : 'Enrollment pending'}
-            </span>
-          </div>
+          <StatusStamp
+            tone={isEnrolled ? 'verified' : 'amber'}
+            label={isEnrolled ? 'Enrolled' : 'Pending face'}
+            framed
+          />
         </div>
 
-        {/* Graceful degradation advisory banner */}
-        {state.policySettings.gracefulDegradationQrLocationOnly && (
+        {/* Distinct Urgent Degraded-Mode Banner (matches PDF spec: flag-amber hairline + stamp icon) */}
+        {degradedMode && (
           <div
-            className="mb-6 p-4 rounded-xl border flex items-start gap-3 text-sm"
+            role="status"
+            className="vr-surface p-4 flex items-start justify-between gap-4"
             style={{
-              backgroundColor: 'var(--accent-soft)',
-              borderColor: 'var(--accent)',
-              color: 'var(--text-primary)',
+              borderColor: 'var(--status-warn-border)',
+              borderLeftWidth: '4px',
+              borderLeftColor: 'var(--status-warn-border)',
+              backgroundColor: 'var(--status-warn-soft)',
             }}
           >
-            <AlertTriangle
-              className="w-4 h-4 shrink-0 mt-0.5"
-              style={{ color: 'var(--accent-text)' }}
-            />
-            <div>
-              <p className="font-semibold">Simplified check-in mode active</p>
-              <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                IT temporarily enabled QR + Location verification while face-match
-                services recover. Attendance marks are tagged accordingly.
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <StatusStamp tone="amber" label="Simplified check-in mode active" />
+              </div>
+              <p className="text-xs sm:text-sm" style={{ color: 'var(--text-primary)' }}>
+                IT enabled QR + location verification while face-match services recover.
               </p>
             </div>
           </div>
         )}
 
-        {/* TAB 1: HOME */}
-        {tab === 'home' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            {/* Left Dominant Anchor: Active Session Card */}
-            <section className="lg:col-span-7 vr-surface rounded-2xl p-6 sm:p-8 space-y-7">
-              {primarySession ? (
-                <>
-                  <div className="flex items-start justify-between gap-4">
-                    <div className="space-y-1.5">
-                      <div
-                        className="text-xs font-mono-tabular flex items-center gap-2"
-                        style={{ color: 'var(--text-muted)' }}
-                      >
-                        <span>{primarySession.courseCode}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{primarySession.section}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{primarySession.room}</span>
-                      </div>
-                      <h2
-                        className="font-display text-2xl sm:text-[1.75rem] font-bold tracking-tight"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
-                        {primarySession.title}
-                      </h2>
-                      <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                        {primarySession.teacherName} ·{' '}
-                        <span className="font-mono-tabular">
-                          {formatTime(primarySession.scheduledStart)} –{' '}
-                          {formatTime(primarySession.scheduledEnd)}
-                        </span>
-                      </p>
-                    </div>
-
-                    <div
-                      className="text-xs font-semibold flex items-center gap-1.5 shrink-0 pt-1"
-                      style={{
-                        color:
-                          primarySession.status === 'live'
-                            ? 'var(--status-ok)'
-                            : primarySession.status === 'cancelled' ||
-                              primarySession.status === 'cancelled_midway'
-                            ? 'var(--status-err)'
-                            : 'var(--text-secondary)',
-                      }}
-                    >
-                      {primarySession.status === 'live' && (
-                        <>
-                          <span
-                            className="w-2 h-2 rounded-full animate-pulse"
-                            style={{ backgroundColor: 'var(--status-ok)' }}
-                            aria-hidden="true"
-                          />
-                          Live now
-                        </>
-                      )}
-                      {primarySession.status === 'scheduled' && 'Starts soon'}
-                      {(primarySession.status === 'cancelled' ||
-                        primarySession.status === 'cancelled_midway') &&
-                        'Cancelled'}
-                    </div>
-                  </div>
-
-                  {/* Cancelled Class Handling (Spec §13.2) */}
-                  {primarySession.status === 'cancelled' ||
-                  primarySession.status === 'cancelled_midway' ? (
-                    <div
-                      className="p-5 rounded-xl border space-y-2"
-                      style={{
-                        backgroundColor: 'var(--status-err-soft)',
-                        borderColor: 'var(--status-err)',
-                      }}
-                    >
-                      <div
-                        className="flex items-center gap-2 font-semibold text-sm"
-                        style={{ color: 'var(--status-err)' }}
-                      >
-                        <Ban className="w-4 h-4 shrink-0" />
-                        This class has been cancelled
-                      </div>
-                      <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                        {primarySession.cancellationReason ||
-                          'No reason was provided by the instructor.'}
-                      </p>
-                      <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                        This session is excluded from your attendance percentage.
-                      </p>
-                    </div>
-                  ) : todayRecord &&
-                    (todayRecord.status === 'present' ||
-                      todayRecord.status === 'manual_override' ||
-                      todayRecord.status === 'manual_verification') ? (
-                    <div
-                      className="p-5 rounded-xl border flex items-center justify-between gap-4"
-                      style={{
-                        backgroundColor: 'var(--status-ok-soft)',
-                        borderColor: 'var(--status-ok)',
-                      }}
-                    >
-                      <div className="flex items-start gap-3">
-                        <CheckCircle2
-                          className="w-5 h-5 shrink-0 mt-0.5"
-                          style={{ color: 'var(--status-ok)' }}
-                        />
-                        <div className="space-y-0.5">
-                          <p
-                            className="font-semibold text-sm"
-                            style={{ color: 'var(--status-ok)' }}
-                          >
-                            {todayRecord.status === 'manual_verification'
-                              ? 'Manual verification submitted'
-                              : `You’re marked present for ${primarySession.courseCode}`}
-                          </p>
-                          <p
-                            className="text-xs font-mono-tabular"
-                            style={{ color: 'var(--text-secondary)' }}
-                          >
-                            Checked in at {formatTime(todayRecord.createdAt)}
-                            {todayRecord.faceMatchScore !== null
-                              ? ` · cosine ${todayRecord.faceMatchScore.toFixed(2)}`
-                              : todayRecord.degradedMode
-                              ? ' · fallback mode'
-                              : ''}
-                          </p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setHistoryDetail({
-                            session: primarySession,
-                            record: todayRecord,
-                          })
-                        }
-                        className="text-xs font-semibold cursor-pointer whitespace-nowrap"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
-                        Receipt
-                      </button>
-                    </div>
-                  ) : (
-                    <>
-                      {/* Primary Check In CTA */}
-                      <div className="space-y-3">
-                        {currentUser?.embeddingStatus !== 'active' && (
-                          <div
-                            className="p-4 rounded-xl border flex items-center justify-between gap-4 text-xs"
-                            style={{
-                              backgroundColor: 'var(--status-warn-soft)',
-                              borderColor: 'var(--status-warn)',
-                            }}
-                          >
-                            <span style={{ color: 'var(--text-primary)' }}>
-                              Complete one-time biometric enrollment and consent before checking in.
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setTab('device');
-                                setEnrollOpen(true);
-                              }}
-                              className="font-semibold whitespace-nowrap cursor-pointer"
-                              style={{ color: 'var(--status-warn)' }}
-                            >
-                              Enroll now
-                            </button>
-                          </div>
-                        )}
-
-                        <button
-                          type="button"
-                          onClick={startCheckIn}
-                          disabled={!canCheckIn}
-                          className="vr-btn-primary w-full h-14 rounded-xl text-base cursor-pointer inline-flex items-center justify-center gap-2.5"
-                        >
-                          <UserCheck className="w-5 h-5" />
-                          <span>
-                            {primarySession.status !== 'live'
-                              ? 'Session not live yet'
-                              : !nearRoom
-                              ? `Move closer to ${primarySession.room}`
-                              : currentUser?.embeddingStatus !== 'active'
-                              ? 'Enrollment required'
-                              : 'Check In'}
-                          </span>
-                        </button>
-
-                        <div
-                          className="flex flex-wrap items-center justify-between gap-3 text-xs pt-1"
-                          style={{ color: 'var(--text-muted)' }}
-                        >
-                          <span>
-                            Takes under 10 seconds ·{' '}
-                            {state.policySettings.gracefulDegradationQrLocationOnly
-                              ? 'QR + Location'
-                              : 'Face, QR, Location & Device'}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setHelpOpen(true)}
-                            className="inline-flex items-center gap-1 cursor-pointer font-medium hover:underline"
-                            style={{ color: 'var(--text-secondary)' }}
-                          >
-                            <HelpCircle className="w-3.5 h-3.5" />
-                            Need help?
-                          </button>
-                        </div>
-                      </div>
-                    </>
-                  )}
-
-                  {/* Proximity Simulation Row */}
-                  <div
-                    className="pt-5 border-t flex flex-wrap items-center justify-between gap-4"
-                    style={{ borderColor: 'var(--border-subtle)' }}
-                  >
-                    <div className="flex items-center gap-2.5 text-sm">
-                      <Radio
-                        className="w-4 h-4 shrink-0"
-                        style={{
-                          color: nearRoom
-                            ? 'var(--status-ok)'
-                            : 'var(--status-warn)',
-                        }}
-                      />
-                      <span style={{ color: 'var(--text-secondary)' }}>
-                        Beacon{' '}
-                        <span className="font-mono-tabular">
-                          {primarySession.beaconUuid}
-                        </span>
-                      </span>
-                      <span aria-hidden="true" style={{ color: 'var(--text-muted)' }}>
-                        ·
-                      </span>
-                      <span
-                        className="text-xs font-medium"
-                        style={{
-                          color: nearRoom
-                            ? 'var(--status-ok)'
-                            : 'var(--status-warn)',
-                        }}
-                      >
-                        {nearRoom
-                          ? `In range (${Math.min(6, state.policySettings.beaconRadiusMeters - 2)}m)`
-                          : `Outside ${state.policySettings.beaconRadiusMeters}m radius`}
-                      </span>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => setNearRoom((v) => !v)}
-                      className="h-8 px-3 rounded-lg text-xs font-medium border cursor-pointer whitespace-nowrap transition-colors"
-                      style={{
-                        backgroundColor: 'var(--bg-surface-alt)',
-                        borderColor: 'var(--border-subtle)',
-                        color: 'var(--text-secondary)',
-                      }}
-                    >
-                      {nearRoom ? 'Simulate out of range' : 'Simulate in classroom'}
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                  No enrolled sessions scheduled right now.
-                </p>
-              )}
-            </section>
-
-            {/* Right Column: Verification Readiness + Upcoming Classes */}
-            <aside className="lg:col-span-5 space-y-5">
-              <div className="vr-surface rounded-2xl p-6 space-y-4">
-                <h3
-                  className="font-display text-sm font-semibold"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  Check-in readiness
-                </h3>
-                <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-                  {[
-                    {
-                      label: 'Biometric vector',
-                      value:
-                        state.policySettings.gracefulDegradationQrLocationOnly
-                          ? 'Paused (fallback)'
-                          : currentUser?.embeddingStatus === 'active'
-                          ? 'Enrolled'
-                          : 'Pending',
-                      ok:
-                        currentUser?.embeddingStatus === 'active' ||
-                        state.policySettings.gracefulDegradationQrLocationOnly,
-                    },
-                    {
-                      label: 'QR rotation sync',
-                      value: primarySession?.status === 'live'
-                        ? `Refreshes in ${qrSecondsLeft}s`
-                        : 'Waiting for session',
-                      ok: primarySession?.status === 'live',
-                    },
-                    {
-                      label: 'Room proximity',
-                      value: nearRoom
-                        ? `BLE verified (<${state.policySettings.beaconRadiusMeters}m)`
-                        : 'Out of range',
-                      ok: nearRoom,
-                    },
-                    {
-                      label: 'Device binding',
-                      value: !state.policySettings.deviceBindingEnforced
-                        ? 'Waived by IT'
-                        : auth.deviceMatchStatus === 'verified'
-                        ? currentUser?.deviceLabel ?? 'Bound device'
-                        : 'Re-bind required',
-                      ok:
-                        !state.policySettings.deviceBindingEnforced ||
-                        auth.deviceMatchStatus === 'verified',
-                    },
-                  ].map((item) => (
-                    <div
-                      key={item.label}
-                      className="py-3 flex items-center justify-between gap-3 text-sm first:pt-0 last:pb-0"
-                      style={{ borderColor: 'var(--border-subtle)' }}
-                    >
-                      <span style={{ color: 'var(--text-secondary)' }}>
-                        {item.label}
-                      </span>
-                      <span
-                        className="font-mono-tabular text-xs font-medium text-right"
-                        style={{
-                          color: item.ok
-                            ? 'var(--status-ok)'
-                            : 'var(--status-warn)',
-                        }}
-                      >
-                        {item.value}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="vr-surface rounded-2xl p-6 space-y-4">
-                <h3
-                  className="font-display text-sm font-semibold"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  Upcoming & recent notices
-                </h3>
-                <div className="space-y-3">
-                  {upcomingSessions.length > 0 ? (
-                    upcomingSessions.slice(0, 3).map((ses) => (
-                      <div
-                        key={ses.id}
-                        className="vr-surface-alt rounded-xl p-3.5 flex items-start justify-between gap-3"
-                      >
-                        <div className="space-y-0.5 min-w-0">
-                          <div
-                            className="text-xs font-mono-tabular"
-                            style={{ color: 'var(--text-muted)' }}
-                          >
-                            {ses.courseCode} · {ses.room}
-                          </div>
-                          <div
-                            className="text-sm font-semibold truncate"
-                            style={{ color: 'var(--text-primary)' }}
-                          >
-                            {ses.title}
-                          </div>
-                          {ses.status === 'cancelled' && (
-                            <p
-                              className="text-xs"
-                              style={{ color: 'var(--status-err)' }}
-                            >
-                              Cancelled: {ses.cancellationReason}
-                            </p>
-                          )}
-                        </div>
-                        <span
-                          className="text-xs font-mono-tabular shrink-0"
-                          style={{
-                            color:
-                              ses.status === 'cancelled'
-                                ? 'var(--status-err)'
-                                : 'var(--text-secondary)',
-                          }}
-                        >
-                          {ses.status === 'cancelled'
-                            ? 'Excluded'
-                            : formatDate(ses.scheduledStart)}
-                        </span>
-                      </div>
-                    ))
-                  ) : (
-                    <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                      All caught up for the week.
-                    </p>
-                  )}
-                </div>
-              </div>
-            </aside>
-          </div>
-        )}
-
-        {/* TAB 2: HISTORY */}
-        {tab === 'history' && (
-          <div className="vr-surface rounded-2xl overflow-hidden">
-            <div
-              className="px-6 py-4 border-b flex items-center justify-between"
-              style={{ borderColor: 'var(--border-subtle)' }}
-            >
-              <span
-                className="font-display text-sm font-semibold"
-                style={{ color: 'var(--text-primary)' }}
+        {/* TAB 1: CHECK IN */}
+        {tab === 'checkin' && (
+          <div className="space-y-5">
+            {state.authSession?.deviceMatchStatus === 'unrecognized' && (
+              <div
+                className="vr-surface p-4 flex flex-wrap items-center justify-between gap-3"
+                style={{
+                  borderColor: 'var(--status-warn-border)',
+                  borderLeftWidth: '4px',
+                  borderLeftColor: 'var(--status-warn-border)',
+                }}
               >
-                Course session log
-              </span>
-              <span
-                className="text-xs font-mono-tabular"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                Cancelled classes excluded from rate
-              </span>
-            </div>
-            <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-              {studentSessions.map((ses) => {
-                const rec =
-                  state.attendance.find(
-                    (a) => a.sessionId === ses.id && a.userId === auth.userId
-                  ) ?? null;
-                const displayStatus =
-                  ses.status === 'cancelled'
-                    ? statusMeta('cancelled')
-                    : rec
-                    ? statusMeta(rec.status)
-                    : {
-                        label: ses.status === 'live' ? 'In progress' : 'Scheduled',
-                        color: 'var(--text-muted)',
-                      };
-
-                return (
-                  <button
-                    key={ses.id}
-                    type="button"
-                    onClick={() => setHistoryDetail({ session: ses, record: rec })}
-                    className="w-full px-6 py-4 flex items-center justify-between gap-4 text-left hover:bg-[var(--bg-surface-alt)] transition-colors cursor-pointer"
-                    style={{ borderColor: 'var(--border-subtle)' }}
-                  >
-                    <div className="space-y-0.5 min-w-0">
-                      <div
-                        className="text-xs font-mono-tabular"
-                        style={{ color: 'var(--text-muted)' }}
-                      >
-                        {formatDate(ses.scheduledStart)} · {ses.courseCode} ·{' '}
-                        {ses.room}
-                      </div>
-                      <div
-                        className="text-sm font-semibold truncate"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
-                        {ses.title}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-3 shrink-0">
-                      <span
-                        className="text-xs font-semibold"
-                        style={{ color: displayStatus.color }}
-                      >
-                        {displayStatus.label}
-                      </span>
-                      <ChevronRight
-                        className="w-4 h-4"
-                        style={{ color: 'var(--text-muted)' }}
-                      />
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* TAB 3: DEVICE & BIOMETRICS */}
-        {tab === 'device' && (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-            {/* Bound Device Card */}
-            <section className="vr-surface rounded-2xl p-6 space-y-5">
-              <div className="flex items-start justify-between gap-3">
-                <div className="space-y-1">
-                  <h2
-                    className="font-display text-lg font-semibold"
-                    style={{ color: 'var(--text-primary)' }}
-                  >
-                    Registered device
-                  </h2>
-                  <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                    For your security, this account is linked to one device at a
-                    time.
+                <div className="space-y-0.5">
+                  <StatusStamp tone="amber" label="New phone detected" />
+                  <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
+                    Complete device re-binding to unlock full attendance check-in on this handset.
                   </p>
                 </div>
-                <Smartphone
-                  className="w-5 h-5 shrink-0"
-                  style={{ color: 'var(--accent-text)' }}
-                />
+                <button
+                  type="button"
+                  onClick={() => setTab('rebind')}
+                  className="px-3.5 py-2 text-xs font-semibold vr-btn-primary cursor-pointer"
+                >
+                  Open device re-bind
+                </button>
               </div>
+            )}
 
-              <div className="vr-surface-alt rounded-xl p-4 space-y-2 text-sm">
-                <div
-                  className="font-semibold"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  {currentUser?.deviceLabel ?? 'No device bound'}
-                </div>
-                <div
-                  className="font-mono-tabular text-xs"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  Fingerprint: {currentUser?.boundDeviceFingerprint ?? '—'}
-                </div>
-                {(auth.deviceMatchStatus === 'unrecognized' || state.pendingRebindRedirect) &&
-                  currentUser?.previousDeviceId && (
-                    <div
-                      className="font-mono-tabular text-xs"
-                      style={{ color: 'var(--text-muted)' }}
-                    >
-                      Previous (invalidated): {currentUser.previousDeviceId}
+            {liveSession ? (
+              <div className="vr-surface p-5 sm:p-6 space-y-5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span
+                        className="font-mono-tabular text-xs font-semibold px-2 py-0.5 border"
+                        style={{
+                          borderColor: 'var(--border-strong)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        {liveSession.courseCode}
+                      </span>
+                      <span className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                        {liveSession.section}
+                      </span>
                     </div>
-                  )}
-              </div>
-
-              {(auth.deviceMatchStatus === 'unrecognized' || state.pendingRebindRedirect) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRebindOpen(true);
-                    setRebindStep('intro');
-                    setRebindFails(0);
-                    setOtpInput('');
-                    setOtpError('');
-                  }}
-                  className="vr-btn-primary w-full h-11 rounded-xl text-sm cursor-pointer inline-flex items-center justify-center gap-2"
-                >
-                  <RefreshCw className="w-4 h-4" />
-                  Re-bind a new device
-                </button>
-              )}
-            </section>
-
-            {/* Biometric Consent & Privacy Card */}
-            <section className="vr-surface rounded-2xl p-6 space-y-5">
-              <div className="space-y-1">
-                <h2
-                  className="font-display text-lg font-semibold"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  Biometric consent & privacy
-                </h2>
-                <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                  Only an encrypted numerical face vector is stored—never raw
-                  camera images.
-                </p>
-              </div>
-
-              <div className="vr-surface-alt rounded-xl p-4 space-y-2 text-xs font-mono-tabular">
-                <div className="flex justify-between">
-                  <span style={{ color: 'var(--text-muted)' }}>Vector status</span>
-                  <span
-                    className="font-semibold"
-                    style={{
-                      color:
-                        currentUser?.embeddingStatus === 'active'
-                          ? 'var(--status-ok)'
-                          : 'var(--status-warn)',
-                    }}
-                  >
-                    {currentUser?.embeddingStatus ?? 'pending'}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span style={{ color: 'var(--text-muted)' }}>Consent record</span>
-                  <span style={{ color: 'var(--text-primary)' }}>
-                    {currentUser?.consentRecordId ?? 'Not recorded'}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span style={{ color: 'var(--text-muted)' }}>Enrolled date</span>
-                  <span style={{ color: 'var(--text-primary)' }}>
-                    {currentUser?.enrolledAt
-                      ? formatDate(currentUser.enrolledAt)
-                      : '—'}
-                  </span>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap gap-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEnrollOpen(true);
-                    setConsentChecked(false);
-                  }}
-                  className="flex-1 h-11 px-4 rounded-xl text-sm font-semibold border cursor-pointer whitespace-nowrap"
-                  style={{
-                    backgroundColor: 'var(--bg-surface-alt)',
-                    borderColor: 'var(--border-strong)',
-                    color: 'var(--text-primary)',
-                  }}
-                >
-                  {currentUser?.embeddingStatus === 'active'
-                    ? 'Update enrollment'
-                    : 'Complete enrollment'}
-                </button>
-                {currentUser?.embeddingStatus === 'active' && (
-                  <button
-                    type="button"
-                    onClick={() => requestDataDeletion(auth.userId)}
-                    className="h-11 px-4 rounded-xl text-sm font-medium border cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap"
-                    style={{
-                      borderColor: 'var(--status-err)',
-                      color: 'var(--status-err)',
-                    }}
-                  >
-                    <Trash2 className="w-4 h-4" />
-                    Delete data
-                  </button>
-                )}
-              </div>
-            </section>
-          </div>
-        )}
-      </main>
-
-      {/* Mobile Bottom Tab Bar (Thumb Zone with Safe Area) */}
-      <nav
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 pb-safe border-t backdrop-blur-md"
-        style={{
-          backgroundColor:
-            state.theme === 'dark'
-              ? 'rgba(14, 15, 17, 0.94)'
-              : 'rgba(241, 243, 246, 0.94)',
-          borderColor: 'var(--border-subtle)',
-        }}
-        aria-label="Student navigation"
-      >
-        <div className="h-16 grid grid-cols-3">
-        {[
-          { id: 'home' as const, label: 'Check In', icon: QrCode },
-          { id: 'history' as const, label: 'History', icon: History },
-          { id: 'device' as const, label: 'Device', icon: Smartphone },
-        ].map((item) => {
-          const Icon = item.icon;
-          const active = tab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setTab(item.id)}
-              className="flex flex-col items-center justify-center gap-1 min-h-[44px] cursor-pointer"
-              style={{
-                color: active ? 'var(--accent-text)' : 'var(--text-muted)',
-              }}
-            >
-              <Icon className="w-5 h-5" />
-              <span className="text-[11px] font-medium">{item.label}</span>
-            </button>
-          );
-        })}
-        </div>
-      </nav>
-
-      {/* 4-STEP CHECK-IN FLOW OVERLAY (Bottom Sheet on Phones) */}
-      {checkInOpen && primarySession && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70 backdrop-blur-sm"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="vr-surface rounded-t-2xl sm:rounded-2xl w-full max-w-xl max-h-[92dvh] flex flex-col overflow-hidden">
-            <div className="sm:hidden pt-2.5 flex justify-center shrink-0">
-              <div className="w-10 h-1 rounded-full" style={{ backgroundColor: 'var(--border-strong)' }} />
-            </div>
-            {/* 3-Segment Progress Header (Location runs in background during Face) */}
-            <div
-              className="px-5 py-4 border-b space-y-3.5 shrink-0"
-              style={{ borderColor: 'var(--border-subtle)' }}
-            >
-              <div className="flex items-center justify-between gap-3">
-                <span
-                  className="text-xs font-mono-tabular"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  {primarySession.courseCode} · Step {step} of 3
-                  {step === 1 ? ' (Face + BG Location)' : step === 2 ? ' (Rotating QR)' : ' (Confirmed)'}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setCheckInOpen(false)}
-                  className="h-9 w-9 rounded-lg inline-flex items-center justify-center cursor-pointer"
-                  style={{ color: 'var(--text-secondary)' }}
-                  aria-label="Close check-in"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                {[1, 2, 3].map((seg) => (
-                  <div
-                    key={seg}
-                    className="h-1.5 rounded-full transition-colors duration-200"
-                    style={{
-                      backgroundColor:
-                        seg < step
-                          ? 'var(--status-ok)'
-                          : seg === step
-                          ? failure
-                            ? 'var(--status-err)'
-                            : 'var(--accent)'
-                          : 'var(--bg-surface-alt)',
-                    }}
-                  />
-                ))}
-              </div>
-            </div>
-
-            <div className="p-5 sm:p-6 pb-safe overflow-y-auto space-y-5 flex-1">
-              {failure ? (
-                /* Non-Alarming Retry State */
-                <div className="space-y-5 text-center py-2">
-                  <div
-                    className="mx-auto h-14 w-14 rounded-2xl flex items-center justify-center"
-                    style={{
-                      backgroundColor: 'var(--status-err-soft)',
-                      color: 'var(--status-err)',
-                    }}
-                  >
-                    <ShieldAlert className="w-7 h-7" />
-                  </div>
-                  <div className="space-y-2 max-w-md mx-auto">
-                    <h3
-                      className="font-display text-xl font-bold"
+                    <h2
+                      className="font-display text-xl sm:text-2xl font-bold mt-2"
                       style={{ color: 'var(--text-primary)' }}
                     >
-                      {failure.title}
-                    </h3>
+                      {liveSession.title}
+                    </h2>
                     <p
-                      className="text-sm leading-relaxed"
+                      className="text-xs sm:text-sm mt-1 flex flex-wrap items-center gap-x-3 gap-y-1"
                       style={{ color: 'var(--text-secondary)' }}
                     >
-                      {failure.message}
-                    </p>
-                  </div>
-                  <div className="flex flex-col sm:flex-row gap-3">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (failure.flagType === 'device_mismatch') {
-                          setCheckInOpen(false);
-                          setTab('device');
-                          setRebindOpen(true);
-                          setRebindStep('intro');
-                        } else if (failure.actionLabel === 'Retry location' && flowId) {
-                          setNearRoom(true);
-                          setFailure(null);
-                          void runBackgroundProximity(flowId, step === 1);
-                        } else {
-                          setSimExpiredQr(false);
-                          setNearRoom(true);
-                          setFailure(null);
-                          setLivenessPhase('look');
-                        }
-                      }}
-                      className="vr-btn-primary flex-1 h-12 rounded-xl text-sm cursor-pointer"
-                    >
-                      {failure.actionLabel}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCheckInOpen(false);
-                        setHelpOpen(true);
-                      }}
-                      className="h-12 px-5 rounded-xl text-sm font-medium border cursor-pointer"
-                      style={{
-                        borderColor: 'var(--border-strong)',
-                        color: 'var(--text-primary)',
-                      }}
-                    >
-                      Need help?
-                    </button>
-                  </div>
-                </div>
-              ) : step === 1 ? (
-                /* STEP 1: FACE + LIVENESS */
-                <div className="space-y-5">
-                  <div className="space-y-1">
-                    <h3
-                      className="font-display text-xl font-bold"
-                      style={{ color: 'var(--text-primary)' }}
-                    >
-                      Just confirming it’s you
-                    </h3>
-                    <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                      Center your face in the frame. We match an encrypted vector
-                      locally (threshold{' '}
-                      <span className="font-mono-tabular">
-                        ≥ {state.policySettings.faceSimilarityThreshold.toFixed(2)}
-                      </span>
-                      ).
+                      <span>{liveSession.room}</span>
+                      <span>{liveSession.teacherName}</span>
                     </p>
                   </div>
 
-                  <WebcamPreview
-                    promptText={
-                      livenessPhase === 'look'
-                        ? 'Look at the camera'
-                        : livenessPhase === 'blink'
-                        ? 'Blink or turn your head slightly…'
-                        : `Verified (cosine ${faceScore?.toFixed(2)})`
-                    }
-                    verified={livenessPhase === 'done'}
-                    active={checkInOpen && step === 1 && !failure}
+                  <StatusStamp
+                    tone={myLiveRecord ? 'verified' : 'gold'}
+                    label={myLiveRecord ? 'Verified' : 'Check-in open'}
+                    framed
                   />
+                </div>
 
-                  {/* Quiet Background Location & BLE Status Line */}
+                {/* Live 4-Step Verification Board */}
+                <VerificationDotBoard checks={fourFactorBoard} />
+
+                {myLiveRecord ? (
                   <div
-                    className="px-3.5 py-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs"
+                    className="p-4 sm:p-5 border space-y-4"
                     style={{
                       backgroundColor: 'var(--bg-surface-alt)',
                       borderColor:
-                        bgLocStatus === 'verified'
-                          ? 'var(--status-ok)'
-                          : bgLocStatus === 'failed'
-                          ? 'var(--status-err)'
-                          : 'var(--border-subtle)',
+                        myLiveRecord.status === 'flagged'
+                          ? 'var(--status-warn-border)'
+                          : 'var(--status-ok-border)',
+                      borderLeftWidth: '4px',
+                      borderLeftColor:
+                        myLiveRecord.status === 'flagged'
+                          ? 'var(--status-warn-border)'
+                          : 'var(--status-ok-border)',
                     }}
                   >
-                    <span className="flex items-center gap-2 min-w-0">
-                      {bgLocStatus === 'verified' ? (
-                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--status-ok)' }} />
-                      ) : (
-                        <MapPin
-                          className="w-3.5 h-3.5 shrink-0"
-                          style={{
-                            color: bgLocStatus === 'failed' ? 'var(--status-err)' : 'var(--accent-text)',
-                          }}
-                        />
-                      )}
-                      <span className="truncate" style={{ color: 'var(--text-secondary)' }}>
-                        {bgLocDetail || `Checking ${primarySession.room} in background…`}
-                      </span>
-                    </span>
-                    <span
-                      className="font-mono-tabular font-semibold shrink-0"
-                      style={{
-                        color:
-                          bgLocStatus === 'verified'
-                            ? 'var(--status-ok)'
-                            : bgLocStatus === 'failed'
-                            ? 'var(--status-err)'
-                            : 'var(--text-muted)',
-                      }}
-                    >
-                      {bgLocStatus === 'verified'
-                        ? 'Ready'
-                        : bgLocStatus === 'failed'
-                        ? 'Retry'
-                        : 'BG check'}
-                    </span>
-                  </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                          {myLiveRecord.status === 'flagged'
+                            ? 'Check-in flagged for verification review'
+                            : 'Verified attendance pass stamped'}
+                        </p>
+                        <p className="font-mono-tabular text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                          Receipt {myLiveRecord.id} at {new Date(myLiveRecord.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </p>
+                      </div>
+                      <StatusStamp
+                        {...statusStampProps(myLiveRecord.status)}
+                        framed
+                      />
+                    </div>
 
-                  <div className="flex flex-col sm:flex-row gap-3">
+                    <div
+                      className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3 border-t text-xs"
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                    >
+                      <div>
+                        <p style={{ color: 'var(--text-muted)' }}>Face similarity</p>
+                        <p className="font-mono-tabular font-semibold mt-0.5" style={{ color: 'var(--text-primary)' }}>
+                          {myLiveRecord.faceMatchScore !== null
+                            ? myLiveRecord.faceMatchScore.toFixed(2)
+                            : 'Exempt / Bypassed'}
+                        </p>
+                      </div>
+                      <div>
+                        <p style={{ color: 'var(--text-muted)' }}>QR token</p>
+                        <p className="font-mono-tabular font-semibold mt-0.5" style={{ color: 'var(--text-primary)' }}>
+                          {myLiveRecord.qrTokenId ?? 'Manual'}
+                        </p>
+                      </div>
+                      <div>
+                        <p style={{ color: 'var(--text-muted)' }}>Campus location</p>
+                        <p className="font-semibold mt-0.5" style={{ color: myLiveRecord.locationVerified ? 'var(--status-ok)' : 'var(--status-warn)' }}>
+                          {myLiveRecord.locationVerified ? 'Verified' : 'Unverified'}
+                        </p>
+                      </div>
+                      <div>
+                        <p style={{ color: 'var(--text-muted)' }}>Bound device</p>
+                        <p className="font-semibold mt-0.5" style={{ color: myLiveRecord.deviceVerified ? 'var(--status-ok)' : 'var(--status-err)' }}>
+                          {myLiveRecord.deviceVerified ? 'Matched' : 'Mismatch'}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                ) : !isEnrolled && !degradedMode ? (
+                  <div
+                    className="p-4 border space-y-3"
+                    style={{
+                      backgroundColor: 'var(--bg-surface-alt)',
+                      borderColor: 'var(--status-warn-border)',
+                      borderLeftWidth: '4px',
+                      borderLeftColor: 'var(--status-warn-border)',
+                    }}
+                  >
+                    <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      Biometric enrollment required before check-in
+                    </p>
+                    <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                      Enroll your on-device vector and bind this handset once to check into {liveSession.courseCode}.
+                    </p>
                     <button
                       type="button"
-                      onClick={() => runFaceVerification(false)}
-                      disabled={livenessPhase !== 'look'}
-                      className="vr-btn-primary flex-1 h-12 rounded-xl text-sm cursor-pointer disabled:opacity-60"
+                      onClick={() => setTab('enroll')}
+                      className="px-4 py-2 text-xs vr-btn-primary cursor-pointer"
                     >
-                      {livenessPhase === 'blink'
-                        ? 'Verifying liveness…'
-                        : livenessPhase === 'done' && bgLocStatus === 'checking'
-                        ? 'Finishing proximity check…'
-                        : 'Capture & verify face'}
+                      Enroll face and device
+                    </button>
+                  </div>
+                ) : !checkInStarted ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={handleStartCheckIn}
+                      disabled={busyStep}
+                      className="px-5 py-2.5 text-sm vr-btn-verify inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      {busyStep ? 'Starting check-in' : 'Begin verification pass'}
                     </button>
                     <button
                       type="button"
-                      onClick={() => runFaceVerification(true)}
-                      disabled={livenessPhase !== 'look'}
-                      className="h-12 px-4 rounded-xl text-xs font-medium border cursor-pointer whitespace-nowrap"
+                      onClick={() => setShowManualSheet((v) => !v)}
+                      className="px-3.5 py-2 text-xs border vr-control cursor-pointer"
                       style={{
                         borderColor: 'var(--border-subtle)',
                         color: 'var(--text-secondary)',
                       }}
                     >
-                      Test low match
+                      Request manual verification
                     </button>
                   </div>
-                </div>
-              ) : step === 2 ? (
-                /* STEP 2: QR SCAN */
-                <div className="space-y-5">
-                  <div className="space-y-1">
-                    <h3
-                      className="font-display text-xl font-bold"
-                      style={{ color: 'var(--text-primary)' }}
-                    >
-                      Scan the classroom QR code
-                    </h3>
-                    <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                      Point at the rotating code on the front screen. Code
-                      refreshes in{' '}
-                      <span
-                        className="font-mono-tabular font-semibold"
-                        style={{ color: 'var(--accent-text)' }}
-                      >
-                        {qrSecondsLeft}s
-                      </span>
-                      .
-                    </p>
-                  </div>
-
-                  {/* Sleek QR Viewfinder Reticle */}
+                ) : (
+                  /* Active Check-In Steps */
                   <div
-                    className="relative aspect-[16/10] w-full rounded-xl border flex flex-col items-center justify-center overflow-hidden"
+                    className="border p-4 sm:p-5 space-y-4"
                     style={{
-                      backgroundColor: '#0c0d10',
-                      borderColor: 'var(--border-strong)',
+                      borderColor: 'var(--foil-gold)',
+                      backgroundColor: 'var(--bg-surface-alt)',
                     }}
                   >
-                    <div className="relative w-44 h-44 flex items-center justify-center">
-                      <span className="absolute top-0 left-0 w-7 h-7 border-t-2 border-l-2 border-[#facc15] rounded-tl-lg" />
-                      <span className="absolute top-0 right-0 w-7 h-7 border-t-2 border-r-2 border-[#facc15] rounded-tr-lg" />
-                      <span className="absolute bottom-0 left-0 w-7 h-7 border-b-2 border-l-2 border-[#facc15] rounded-bl-lg" />
-                      <span className="absolute bottom-0 right-0 w-7 h-7 border-b-2 border-r-2 border-[#facc15] rounded-br-lg" />
-                      <QrCode className="w-20 h-20 text-zinc-500/70" />
-                      <div
-                        className="animate-scan-reticle absolute inset-x-3 top-1/2 h-px"
-                        style={{ backgroundColor: 'var(--accent)' }}
-                      />
-                    </div>
-                    <span className="mt-3 font-mono-tabular text-xs text-zinc-300">
-                      {simExpiredQr
-                        ? 'Simulating expired token'
-                        : 'Ready to verify rotating classroom token'}
-                    </span>
-                  </div>
+                    {/* Step 1: Face Match */}
+                    {stepIndex === 1 && !isDegradedFlow && (
+                      <div className="space-y-4">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="font-display text-base font-bold" style={{ color: 'var(--text-primary)' }}>
+                            Face liveness and embedding check
+                          </h3>
+                          <StatusStamp tone="gold" label="Verifying" />
+                        </div>
 
-                  <div className="space-y-2">
-                    <label className="flex items-center gap-2.5 text-xs cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
-                      <input
-                        type="checkbox"
-                        checked={simExpiredQr}
-                        onChange={(e) => setSimExpiredQr(e.target.checked)}
-                        className="accent-[#facc15]"
-                      />
-                      Simulate scanning an expired / shared screenshot code
-                    </label>
-                    <label className="flex items-center gap-2.5 text-xs cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
-                      <input
-                        type="checkbox"
-                        checked={simDeviceMismatch}
-                        onChange={(e) => setSimDeviceMismatch(e.target.checked)}
-                        className="accent-[#facc15]"
-                      />
-                      Simulate device-fingerprint mismatch (hard reject)
-                    </label>
-                  </div>
+                        <WebcamPreview
+                          promptText="Look straight ahead and blink once"
+                          verified={faceDone}
+                          failed={faceFailedOnce}
+                          active={tab === 'checkin' && stepIndex === 1}
+                        />
 
-                  <button
-                    type="button"
-                    onClick={runQrScan}
-                    className="vr-btn-primary w-full h-12 rounded-xl text-sm cursor-pointer"
-                  >
-                    Scan live token & mark present
-                  </button>
-                </div>
-              ) : (
-                /* STEP 4: CONFIRMATION */
-                <div className="py-4 text-center space-y-5">
-                  <div
-                    className="mx-auto h-16 w-16 rounded-full flex items-center justify-center"
-                    style={{
-                      backgroundColor: 'var(--status-ok-soft)',
-                      color: 'var(--status-ok)',
-                    }}
-                  >
-                    <CheckCircle2 className="w-9 h-9" />
-                  </div>
-                  <div className="space-y-1.5">
-                    <h3
-                      className="font-display text-2xl font-bold"
-                      style={{ color: 'var(--text-primary)' }}
-                    >
-                      You’re marked present for {primarySession.courseCode}
-                    </h3>
-                    <p
-                      className="text-xs font-mono-tabular"
-                      style={{ color: 'var(--text-muted)' }}
-                    >
-                      {new Date().toLocaleTimeString()} · {primarySession.room}
-                    </p>
-                  </div>
+                        {faceFailedOnce && (
+                          <div
+                            className="p-3 border text-xs flex items-start gap-2"
+                            style={{
+                              backgroundColor: 'var(--status-warn-soft)',
+                              borderColor: 'var(--status-warn-border)',
+                              color: 'var(--status-warn)',
+                            }}
+                          >
+                            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                            <span>
+                              Face score fell below {SIMILARITY_THRESHOLD.toFixed(2)}. Adjust lighting and retry, or request teacher manual check-in.
+                            </span>
+                          </div>
+                        )}
 
-                  <div className="vr-surface-alt rounded-xl p-4 grid grid-cols-2 gap-3 text-left text-xs">
-                    <div>
-                      <span style={{ color: 'var(--text-muted)' }}>Face match</span>
-                      <div
-                        className="font-mono-tabular font-semibold mt-0.5"
-                        style={{ color: 'var(--status-ok)' }}
-                      >
-                        {state.policySettings.gracefulDegradationQrLocationOnly
-                          ? 'Degraded skip'
-                          : `${faceScore?.toFixed(2) ?? '0.91'} ✓`}
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={busyStep}
+                            onClick={() => void runFaceCheck(false)}
+                            className="px-4 py-2.5 text-sm vr-btn-verify cursor-pointer"
+                          >
+                            {busyStep ? 'Matching vector' : 'Verify face vector'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyStep}
+                            onClick={() => void runFaceCheck(true)}
+                            className="px-3.5 py-2.5 text-xs border vr-control cursor-pointer"
+                            style={{
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--text-secondary)',
+                            }}
+                          >
+                            Simulate poor lighting
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowManualSheet(true)}
+                            className="px-3.5 py-2.5 text-xs border vr-control cursor-pointer"
+                            style={{
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--text-secondary)',
+                            }}
+                          >
+                            Manual verification
+                          </button>
+                          <button
+                            type="button"
+                            onClick={resetFlow}
+                            className="px-3 py-2.5 text-xs underline cursor-pointer"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            Cancel
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                    <div>
-                      <span style={{ color: 'var(--text-muted)' }}>QR token</span>
-                      <div
-                        className="font-mono-tabular font-semibold mt-0.5"
-                        style={{ color: 'var(--status-ok)' }}
-                      >
-                        {redeemedQrId ?? 'Verified'} ✓
+                    )}
+
+                    {/* Step 2: Rotating QR Scan */}
+                    {stepIndex === 2 && (
+                      <div className="space-y-4">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="font-display text-base font-bold flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
+                            <QrCode className="w-4 h-4" />
+                            Scan classroom rotating QR
+                          </h3>
+                          <StatusStamp tone="gold" label="15s window" />
+                        </div>
+
+                        {faceScore !== null && (
+                          <p className="text-xs" style={{ color: 'var(--status-ok)' }}>
+                            Face embedding matched ({faceScore.toFixed(2)} cosine similarity).
+                          </p>
+                        )}
+
+                        <div className="space-y-2">
+                          <label
+                            htmlFor="qr-manual-payload"
+                            className="block text-xs font-medium"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            Optional signed QR payload override
+                          </label>
+                          <input
+                            id="qr-manual-payload"
+                            type="text"
+                            value={manualQrInput}
+                            onChange={(e) => setManualQrInput(e.target.value)}
+                            placeholder={qrToken?.payload || 'Use active classroom projector QR'}
+                            className="w-full px-3 py-2 font-mono-tabular text-xs border vr-control"
+                            style={{
+                              backgroundColor: 'var(--bg-surface)',
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--text-primary)',
+                            }}
+                          />
+                        </div>
+
+                        {qrScanError && (
+                          <p className="text-xs" style={{ color: 'var(--status-err)' }}>
+                            {qrScanError}
+                          </p>
+                        )}
+
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={busyStep}
+                            onClick={() => void runQRScan(false)}
+                            className="px-4 py-2.5 text-sm vr-btn-verify cursor-pointer"
+                          >
+                            {busyStep ? 'Validating HMAC' : 'Scan live projector QR'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyStep}
+                            onClick={() => void runQRScan(true)}
+                            className="px-3.5 py-2.5 text-xs border vr-control cursor-pointer"
+                            style={{
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--text-secondary)',
+                            }}
+                          >
+                            Simulate replay attempt
+                          </button>
+                          <button
+                            type="button"
+                            onClick={resetFlow}
+                            className="px-3 py-2.5 text-xs underline cursor-pointer"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            Cancel
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                    <div>
-                      <span style={{ color: 'var(--text-muted)' }}>Location</span>
-                      <div
-                        className="font-mono-tabular font-semibold mt-0.5"
-                        style={{ color: 'var(--status-ok)' }}
-                      >
-                        {bgLocMethod} ✓
+                    )}
+
+                    {/* Step 3: Campus & Room Location */}
+                    {stepIndex === 3 && (
+                      <div className="space-y-4">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="font-display text-base font-bold flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
+                            <Radio className="w-4 h-4" />
+                            Verify hall proximity in {liveSession.room}
+                          </h3>
+                          <StatusStamp tone="gold" label="Proximity" />
+                        </div>
+
+                        <div
+                          className="p-3 border text-xs grid grid-cols-1 sm:grid-cols-2 gap-3"
+                          style={{
+                            backgroundColor: 'var(--bg-surface)',
+                            borderColor: 'var(--border-subtle)',
+                          }}
+                        >
+                          <div>
+                            <p style={{ color: 'var(--text-muted)' }}>QR token claimed</p>
+                            <p className="font-mono-tabular font-semibold mt-0.5" style={{ color: 'var(--text-primary)' }}>
+                              {scannedTokenId}
+                            </p>
+                          </div>
+                          <div>
+                            <p style={{ color: 'var(--text-muted)' }}>Classroom beacon</p>
+                            <p className="font-mono-tabular font-semibold mt-0.5" style={{ color: 'var(--text-primary)' }}>
+                              {liveSession.beaconUuid}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={busyStep}
+                            onClick={() => void runLocationCheck()}
+                            className="px-4 py-2.5 text-sm vr-btn-verify cursor-pointer inline-flex items-center gap-1.5"
+                          >
+                            <MapPin className="w-4 h-4" />
+                            {busyStep ? 'Checking signal' : 'Confirm hall location'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={resetFlow}
+                            className="px-3 py-2.5 text-xs underline cursor-pointer"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            Cancel
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                    <div>
-                      <span style={{ color: 'var(--text-muted)' }}>Device</span>
-                      <div
-                        className="font-mono-tabular font-semibold mt-0.5"
-                        style={{ color: 'var(--status-ok)' }}
-                      >
-                        {state.policySettings.deviceBindingEnforced
-                          ? 'Hash matched ✓'
-                          : 'IT flag waived'}
+                    )}
+
+                    {/* Step 4: Bound Device Check */}
+                    {stepIndex === 4 && (
+                      <div className="space-y-4">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="font-display text-base font-bold flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
+                            <Smartphone className="w-4 h-4" />
+                            Confirm bound student device
+                          </h3>
+                          <StatusStamp
+                            tone={deviceMismatchBlocked ? 'alert' : 'gold'}
+                            label={deviceMismatchBlocked ? 'Blocked' : 'Final step'}
+                          />
+                        </div>
+
+                        <div
+                          className="p-3 border text-xs grid grid-cols-1 sm:grid-cols-2 gap-3"
+                          style={{
+                            backgroundColor: 'var(--bg-surface)',
+                            borderColor: 'var(--border-subtle)',
+                          }}
+                        >
+                          <div>
+                            <p style={{ color: 'var(--text-muted)' }}>Registered device</p>
+                            <p className="font-semibold mt-0.5" style={{ color: 'var(--text-primary)' }}>
+                              {currentUser.deviceLabel ?? 'Current browser session'}
+                            </p>
+                          </div>
+                          <div>
+                            <p style={{ color: 'var(--text-muted)' }}>Fingerprint</p>
+                            <p className="font-mono-tabular mt-0.5" style={{ color: 'var(--text-primary)' }}>
+                              {currentUser.boundDeviceFingerprint ?? 'Auto-bind on check-in'}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={busyStep}
+                            onClick={() => void runDeviceFinalize(false)}
+                            className="px-4 py-2.5 text-sm vr-btn-verify cursor-pointer"
+                          >
+                            {busyStep ? 'Stamping pass' : 'Stamp verified attendance'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyStep}
+                            onClick={() => void runDeviceFinalize(true)}
+                            className="px-3.5 py-2.5 text-xs border vr-control cursor-pointer"
+                            style={{
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--text-secondary)',
+                            }}
+                          >
+                            Simulate unrecognized phone
+                          </button>
+                        </div>
                       </div>
-                    </div>
+                    )}
                   </div>
+                )}
 
-                  <button
-                    type="button"
-                    onClick={() => setCheckInOpen(false)}
-                    className="vr-btn-primary w-full h-12 rounded-xl text-sm cursor-pointer"
-                  >
-                    Done
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* RANDOM MID-SESSION RE-VERIFICATION PROMPT (60s) */}
-      {activeReverify && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70 backdrop-blur-sm"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="vr-surface rounded-t-2xl sm:rounded-2xl max-w-md w-full max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-safe space-y-5">
-            <div className="sm:hidden w-10 h-1 rounded-full mx-auto -mt-1" style={{ backgroundColor: 'var(--border-strong)' }} />
-            <div className="flex items-center justify-between">
-              <span
-                className="inline-flex items-center gap-1.5 text-xs font-semibold"
-                style={{ color: 'var(--accent-text)' }}
-              >
-                <Clock className="w-4 h-4" />
-                Quick mid-session check
-              </span>
-              <span
-                className="font-mono-tabular text-sm font-bold"
-                style={{
-                  color:
-                    revSecondsLeft <= 15
-                      ? 'var(--status-warn)'
-                      : 'var(--text-primary)',
-                }}
-              >
-                {revSecondsLeft}s left
-              </span>
-            </div>
-            <div className="space-y-1.5">
-              <h3
-                className="font-display text-lg font-bold"
-                style={{ color: 'var(--text-primary)' }}
-              >
-                Confirm you’re still in {activeReverify.courseCode}
-              </h3>
-              <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                For sessions over {state.policySettings.reverifyIntervalMinutes}{' '}
-                minutes, we randomly re-check checked-in students. Missing this
-                will never auto-mark you absent—it simply flags for review.
-              </p>
-            </div>
-            <div className="flex gap-3">
-              <button
-                type="button"
-                onClick={() => respondToReverify(true)}
-                className="vr-btn-primary flex-1 h-12 rounded-xl text-sm cursor-pointer"
-              >
-                Tap to confirm presence
-              </button>
-              <button
-                type="button"
-                onClick={() => respondToReverify(false)}
-                className="h-12 px-4 rounded-xl text-xs font-medium border cursor-pointer"
-                style={{
-                  borderColor: 'var(--border-strong)',
-                  color: 'var(--text-secondary)',
-                }}
-              >
-                Simulate miss
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* DEVICE RE-BIND MODAL (Bottom Sheet on Phones) */}
-      {rebindOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70 backdrop-blur-sm"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="vr-surface rounded-t-2xl sm:rounded-2xl max-w-lg w-full max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-safe space-y-5">
-            <div className="sm:hidden w-10 h-1 rounded-full mx-auto -mt-1" style={{ backgroundColor: 'var(--border-strong)' }} />
-            <div className="flex items-center justify-between">
-              <h3
-                className="font-display text-lg font-bold"
-                style={{ color: 'var(--text-primary)' }}
-              >
-                Bind a new device
-              </h3>
-              <button
-                type="button"
-                onClick={() => {
-                  setRebindOpen(false);
-                  clearPendingRebindRedirect();
-                }}
-                className="h-9 w-9 rounded-lg inline-flex items-center justify-center cursor-pointer"
-                style={{ color: 'var(--text-secondary)' }}
-                aria-label="Close re-bind"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {rebindStep === 'intro' && (
-              <div className="space-y-4">
-                <p className="text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                  For your security, this account is linked to one device at a
-                  time. To transfer binding, we’ll run a live face match and send
-                  a one-time code to <span className="font-mono-tabular">{auth.email}</span>.
-                </p>
-                <div className="space-y-1.5">
-                  <label
-                    className="block text-xs font-medium"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    New device label
-                  </label>
-                  <input
-                    type="text"
-                    value={newDeviceLabel}
-                    onChange={(e) => setNewDeviceLabel(e.target.value)}
-                    className="w-full h-11 px-3.5 rounded-xl text-sm border"
+                {showManualSheet && !myLiveRecord && (
+                  <form
+                    onSubmit={handleManualRequest}
+                    className="p-4 border space-y-3"
                     style={{
                       backgroundColor: 'var(--bg-surface-alt)',
                       borderColor: 'var(--border-subtle)',
-                      color: 'var(--text-primary)',
                     }}
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setRebindStep('face')}
-                  className="vr-btn-primary w-full h-11 rounded-xl text-sm cursor-pointer"
-                >
-                  Continue to face match
-                </button>
-              </div>
-            )}
-
-            {rebindStep === 'face' && (
-              <div className="space-y-4">
-                <WebcamPreview
-                  promptText={
-                    rebindFails > 0
-                      ? `Attempt ${rebindFails + 1} of 2 — Look directly at camera`
-                      : 'Verify identity before transferring device'
-                  }
-                  failed={rebindFails > 0}
-                  compact
-                />
-                {rebindFails === 1 && (
-                  <p className="text-xs font-medium" style={{ color: 'var(--status-warn)' }}>
-                    First match failed. One more failure routes this request to IT
-                    for manual ID approval.
-                  </p>
+                  >
+                    <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      Submit fallback manual verification to lecturer
+                    </p>
+                    <input
+                      type="text"
+                      value={manualNote}
+                      onChange={(e) => setManualNote(e.target.value)}
+                      placeholder="Seat row or reason (for example, Row 3 front camera broken)"
+                      className="w-full px-3 py-2 text-xs border vr-control"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                    <div className="flex gap-2">
+                      <button
+                        type="submit"
+                        className="px-3.5 py-2 text-xs vr-btn-primary cursor-pointer"
+                      >
+                        Send to lecturer
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowManualSheet(false)}
+                        className="px-3 py-2 text-xs border vr-control cursor-pointer"
+                        style={{
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-secondary)',
+                        }}
+                      >
+                        Close
+                      </button>
+                    </div>
+                  </form>
                 )}
-                <div className="flex gap-3">
-                  <button
-                    type="button"
-                    onClick={() => handleRebindFaceAttempt(false)}
-                    className="vr-btn-primary flex-1 h-11 rounded-xl text-sm cursor-pointer"
-                  >
-                    Match succeeded
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleRebindFaceAttempt(true)}
-                    className="h-11 px-4 rounded-xl text-xs font-medium border cursor-pointer"
-                    style={{
-                      borderColor: 'var(--status-err)',
-                      color: 'var(--status-err)',
-                    }}
-                  >
-                    Simulate fail ({rebindFails}/2)
-                  </button>
-                </div>
+              </div>
+            ) : cancelledSessionNotice ? (
+              <div
+                className="vr-surface p-5 space-y-2"
+                style={{
+                  borderColor: 'var(--status-warn-border)',
+                  borderLeftWidth: '4px',
+                  borderLeftColor: 'var(--status-warn-border)',
+                }}
+              >
+                <StatusStamp tone="neutral" label="Cancelled — excluded from your record" glyph="–" />
+                <h2 className="font-display text-lg font-bold pt-1" style={{ color: 'var(--text-primary)' }}>
+                  {cancelledSessionNotice.courseCode} — {cancelledSessionNotice.title}
+                </h2>
+                <p className="text-xs sm:text-sm" style={{ color: 'var(--text-secondary)' }}>
+                  {cancelledSessionNotice.cancellationReason || 'This lecture occurrence was cancelled by the instructor.'}
+                </p>
+              </div>
+            ) : (
+              <div className="vr-surface p-5">
+                <StatusStamp tone="neutral" label="Idle" />
+                <p className="text-sm mt-2" style={{ color: 'var(--text-secondary)' }}>
+                  No live lecture check-in is open right now.
+                </p>
               </div>
             )}
 
-            {rebindStep === 'otp' && (
-              <form onSubmit={handleRebindOtpSubmit} className="space-y-4">
-                <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                  We sent a single-use 6-digit verification code to{' '}
-                  <span className="font-mono-tabular">{auth.email}</span>.
-                  {rebindPreviewCode && (
-                    <>
-                      {' '}
-                      Preview code:{' '}
-                      <span className="font-mono-tabular font-semibold" style={{ color: 'var(--accent-text)' }}>
-                        {rebindPreviewCode}
-                      </span>
-                      .
-                    </>
-                  )}
-                </p>
+            {/* Lagos State University Interactive Campus Map */}
+            <CampusLocationMap
+              venues={campusVenues}
+              focusedVenueId={liveSession?.id ?? null}
+              heightClass="h-[240px] sm:h-[260px]"
+              title="Lagos State University lecture halls"
+            />
+          </div>
+        )}
+
+        {/* TAB 2: ENROLLMENT */}
+        {tab === 'enroll' && (
+          <div className="space-y-5">
+            <div className="vr-surface p-5 sm:p-6 space-y-5">
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                <div>
+                  <h2 className="font-display text-lg font-bold" style={{ color: 'var(--text-primary)' }}>
+                    Biometric vector status
+                  </h2>
+                  <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                    Only encrypted 16-dimensional embeddings are stored; raw camera images never leave your device.
+                  </p>
+                </div>
+                <StatusStamp
+                  tone={isEnrolled ? 'verified' : 'amber'}
+                  label={isEnrolled ? 'Active vector' : 'Not enrolled'}
+                  framed
+                />
+              </div>
+
+              {isEnrolled ? (
+                <div className="space-y-4">
+                  <div
+                    className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-4 border text-xs"
+                    style={{
+                      backgroundColor: 'var(--bg-surface-alt)',
+                      borderColor: 'var(--border-subtle)',
+                    }}
+                  >
+                    <div>
+                      <p style={{ color: 'var(--text-muted)' }}>Consent record</p>
+                      <p className="font-mono-tabular font-semibold mt-0.5" style={{ color: 'var(--text-primary)' }}>
+                        {currentUser.consentRecordId ?? '—'}
+                      </p>
+                    </div>
+                    <div>
+                      <p style={{ color: 'var(--text-muted)' }}>Bound phone</p>
+                      <p className="font-semibold mt-0.5" style={{ color: 'var(--text-primary)' }}>
+                        {currentUser.deviceLabel ?? 'Registered handset'}
+                      </p>
+                    </div>
+                    <div>
+                      <p style={{ color: 'var(--text-muted)' }}>Accommodation</p>
+                      <p className="font-semibold mt-0.5" style={{ color: 'var(--text-primary)' }}>
+                        {currentUser.accessibilityFallback ? 'Accessibility exemption active' : 'Standard'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                    <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                      Removing biometric data revokes your encrypted face vector immediately.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void requestDataDeletion(currentUser.id)}
+                      className="px-3.5 py-2 text-xs font-semibold border vr-control inline-flex items-center gap-1.5 cursor-pointer"
+                      style={{
+                        borderColor: 'var(--status-err-border)',
+                        color: 'var(--status-err)',
+                      }}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Delete biometric data
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <form onSubmit={handleCompleteEnrollment} className="space-y-4">
+                  <WebcamPreview
+                    promptText="Center face inside oval to capture vector"
+                    verified={false}
+                    active={tab === 'enroll'}
+                  />
+
+                  <div>
+                    <label
+                      htmlFor="enroll-device-label"
+                      className="block text-xs font-medium mb-1.5"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      Device name to bind with your pass
+                    </label>
+                    <input
+                      id="enroll-device-label"
+                      type="text"
+                      value={enrollDeviceLabel}
+                      onChange={(e) => setEnrollDeviceLabel(e.target.value)}
+                      className="w-full px-3 py-2 text-sm border vr-control"
+                      style={{
+                        backgroundColor: 'var(--bg-surface-alt)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-primary)',
+                      }}
+                      required
+                    />
+                  </div>
+
+                  <label
+                    className="flex items-start gap-2.5 p-3 border cursor-pointer text-xs"
+                    style={{
+                      backgroundColor: 'var(--bg-surface-alt)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={consentAccepted}
+                      onChange={(e) => setConsentAccepted(e.target.checked)}
+                      className="mt-0.5"
+                    />
+                    <span>
+                      I consent to storing an AES-256-GCM encrypted numeric face vector and binding this device for Lagos State University attendance verification.
+                    </span>
+                  </label>
+
+                  <button
+                    type="submit"
+                    disabled={!consentAccepted || capturingEnroll}
+                    className="px-5 py-2.5 text-sm vr-btn-primary cursor-pointer"
+                  >
+                    {capturingEnroll ? 'Saving encrypted vector' : 'Complete enrollment'}
+                  </button>
+                </form>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 3: CONDITIONAL DEVICE RE-BIND */}
+        {tab === 'rebind' && showDeviceRebindTab && (
+          <div className="space-y-5">
+            <div className="vr-surface p-5 sm:p-6 space-y-4">
+              <div
+                className="flex items-start justify-between gap-3 pb-4 border-b"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                <div>
+                  <h2 className="font-display text-lg font-bold" style={{ color: 'var(--text-primary)' }}>
+                    Re-bind new device
+                  </h2>
+                  <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                    Automated transfer unlocks with face verification + 6-digit email OTP, or escalate manually to IT.
+                  </p>
+                </div>
+                <StatusStamp tone="amber" label="Unrecognized" framed />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="rebind-new-label"
+                  className="block text-xs font-medium mb-1.5"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  New phone model
+                </label>
                 <input
+                  id="rebind-new-label"
                   type="text"
-                  maxLength={6}
-                  inputMode="numeric"
-                  value={otpInput}
-                  onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, ''))}
-                  placeholder="000000"
-                  className="w-full h-12 px-4 rounded-xl text-center font-mono-tabular text-lg tracking-[0.4em] border"
+                  value={rebindNewLabel}
+                  onChange={(e) => setRebindNewLabel(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border vr-control"
                   style={{
                     backgroundColor: 'var(--bg-surface-alt)',
                     borderColor: 'var(--border-subtle)',
                     color: 'var(--text-primary)',
                   }}
                 />
-                {otpError && (
-                  <p className="text-xs font-medium" style={{ color: 'var(--status-err)' }}>
-                    {otpError}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="p-4 border space-y-3" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-alt)' }}>
+                  <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    Step 1 — Face verification
                   </p>
-                )}
-                <button
-                  type="submit"
-                  className="vr-btn-primary w-full h-11 rounded-xl text-sm cursor-pointer"
-                >
-                  Confirm & invalidate old device
-                </button>
-              </form>
-            )}
-
-            {rebindStep === 'escalated' && (
-              <div className="space-y-4 text-center py-2">
-                <AlertTriangle
-                  className="w-10 h-10 mx-auto"
-                  style={{ color: 'var(--status-warn)' }}
-                />
-                <h4
-                  className="font-display text-lg font-bold"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  Routed to IT for manual approval
-                </h4>
-                <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                  After two unsuccessful face matches, your transfer request was
-                  queued in the IT Console for ID verification.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setRebindOpen(false)}
-                  className="vr-btn-primary w-full h-11 rounded-xl text-sm cursor-pointer"
-                >
-                  Close
-                </button>
-              </div>
-            )}
-
-            {rebindStep === 'done' && (
-              <div className="space-y-4 text-center py-2">
-                <CheckCircle2
-                  className="w-10 h-10 mx-auto"
-                  style={{ color: 'var(--status-ok)' }}
-                />
-                <h4
-                  className="font-display text-lg font-bold"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  New device bound
-                </h4>
-                <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                  {newDeviceLabel} is now active. Your previous device
-                  fingerprint has been invalidated.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setRebindOpen(false)}
-                  className="vr-btn-primary w-full h-11 rounded-xl text-sm cursor-pointer"
-                >
-                  Done
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* BIOMETRIC ENROLLMENT & CONSENT MODAL (Bottom Sheet on Phones) */}
-      {enrollOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70 backdrop-blur-sm"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="vr-surface rounded-t-2xl sm:rounded-2xl max-w-lg w-full max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-safe space-y-5">
-            <div className="sm:hidden w-10 h-1 rounded-full mx-auto -mt-1" style={{ backgroundColor: 'var(--border-strong)' }} />
-            <div className="flex items-center justify-between">
-              <h3
-                className="font-display text-lg font-bold"
-                style={{ color: 'var(--text-primary)' }}
-              >
-                One-time biometric enrollment
-              </h3>
-              <button
-                type="button"
-                onClick={() => setEnrollOpen(false)}
-                className="h-9 w-9 rounded-lg inline-flex items-center justify-center cursor-pointer"
-                style={{ color: 'var(--text-secondary)' }}
-                aria-label="Close enrollment"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <WebcamPreview
-              promptText="Turn head slightly — capturing vector embedding only"
-              compact
-            />
-            <div className="space-y-1.5">
-              <label
-                className="block text-xs font-medium"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                Device to bind
-              </label>
-              <input
-                type="text"
-                value={enrollDeviceLabel}
-                onChange={(e) => setEnrollDeviceLabel(e.target.value)}
-                className="w-full h-10 px-3.5 rounded-xl text-sm border"
-                style={{
-                  backgroundColor: 'var(--bg-surface-alt)',
-                  borderColor: 'var(--border-subtle)',
-                  color: 'var(--text-primary)',
-                }}
-              />
-            </div>
-            <label className="flex items-start gap-2.5 text-xs leading-relaxed cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
-              <input
-                type="checkbox"
-                checked={consentChecked}
-                onChange={(e) => setConsentChecked(e.target.checked)}
-                className="mt-0.5 accent-[#facc15]"
-              />
-              I consent to storing an encrypted numerical face embedding (no raw
-              photos) exclusively for university attendance verification. I may
-              request deletion at any time.
-            </label>
-            <button
-              type="button"
-              disabled={!consentChecked}
-              onClick={() => {
-                submitEnrollment(enrollDeviceLabel);
-                setEnrollOpen(false);
-              }}
-              className="vr-btn-primary w-full h-11 rounded-xl text-sm cursor-pointer"
-            >
-              Save vector & bind device
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* MANUAL VERIFICATION / ACCESSIBILITY HELP MODAL */}
-      {helpOpen && primarySession && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70 backdrop-blur-sm"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="vr-surface rounded-t-2xl sm:rounded-2xl max-w-md w-full max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-safe space-y-4">
-            <div className="sm:hidden w-10 h-1 rounded-full mx-auto -mt-1" style={{ backgroundColor: 'var(--border-strong)' }} />
-            <div className="flex items-center justify-between">
-              <h3
-                className="font-display text-lg font-bold"
-                style={{ color: 'var(--text-primary)' }}
-              >
-                Need help checking in?
-              </h3>
-              <button
-                type="button"
-                onClick={() => setHelpOpen(false)}
-                className="h-9 w-9 rounded-lg inline-flex items-center justify-center cursor-pointer"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-              If you cannot use biometric capture or have an accessibility
-              accommodation, request a manual verification logged distinctly for
-              your teacher.
-            </p>
-            <textarea
-              rows={3}
-              value={manualNote}
-              onChange={(e) => setManualNote(e.target.value)}
-              placeholder="Optional note (e.g., camera lens issue, accommodation)"
-              className="w-full p-3 rounded-xl text-sm border resize-none"
-              style={{
-                backgroundColor: 'var(--bg-surface-alt)',
-                borderColor: 'var(--border-subtle)',
-                color: 'var(--text-primary)',
-              }}
-            />
-            <button
-              type="button"
-              onClick={() => {
-                requestManualVerification(primarySession.id, manualNote);
-                setManualNote('');
-                setHelpOpen(false);
-              }}
-              className="vr-btn-primary w-full h-11 rounded-xl text-sm cursor-pointer"
-            >
-              Request manual verification
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* HISTORY DETAIL DRAWER / MODAL */}
-      {historyDetail && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70 backdrop-blur-sm"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="vr-surface rounded-t-2xl sm:rounded-2xl max-w-md w-full max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-safe space-y-4">
-            <div className="sm:hidden w-10 h-1 rounded-full mx-auto -mt-1" style={{ backgroundColor: 'var(--border-strong)' }} />
-            <div className="flex items-center justify-between">
-              <h3
-                className="font-display text-lg font-bold"
-                style={{ color: 'var(--text-primary)' }}
-              >
-                {historyDetail.session.courseCode} verification record
-              </h3>
-              <button
-                type="button"
-                onClick={() => setHistoryDetail(null)}
-                className="h-9 w-9 rounded-lg inline-flex items-center justify-center cursor-pointer"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="vr-surface-alt rounded-xl p-4 space-y-2.5 text-xs">
-              <div className="flex justify-between">
-                <span style={{ color: 'var(--text-muted)' }}>Session</span>
-                <span style={{ color: 'var(--text-primary)' }}>
-                  {historyDetail.session.title}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span style={{ color: 'var(--text-muted)' }}>Date</span>
-                <span className="font-mono-tabular" style={{ color: 'var(--text-primary)' }}>
-                  {formatDate(historyDetail.session.scheduledStart)}
-                </span>
-              </div>
-              {historyDetail.session.status === 'cancelled' ? (
-                <div className="pt-2 border-t" style={{ borderColor: 'var(--border-subtle)', color: 'var(--status-err)' }}>
-                  Cancelled: {historyDetail.session.cancellationReason}
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setRebindFaceMatched(true)}
+                      className="px-3 py-2 text-xs vr-btn-primary cursor-pointer inline-flex items-center gap-1.5"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      {rebindFaceMatched ? 'Face matched' : 'Verify face match'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRebindFaceMatched(false);
+                        setRebindFaceFails((c) => c + 1);
+                      }}
+                      className="px-3 py-2 text-xs border vr-control cursor-pointer"
+                      style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+                    >
+                      Face failed ({rebindFaceFails})
+                    </button>
+                  </div>
                 </div>
-              ) : historyDetail.record ? (
-                <>
-                  <div className="flex justify-between">
-                    <span style={{ color: 'var(--text-muted)' }}>Face match</span>
-                    <span className="font-mono-tabular" style={{ color: 'var(--text-primary)' }}>
-                      {historyDetail.record.faceMatchScore !== null
-                        ? historyDetail.record.faceMatchScore.toFixed(2)
-                        : historyDetail.record.degradedMode
-                        ? 'Degraded skip'
-                        : 'Manual'}
-                    </span>
+
+                <div className="p-4 border space-y-3" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-alt)' }}>
+                  <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    Step 2 — 6-digit email OTP
+                  </p>
+                  {!rebindOtpSent ? (
+                    <button
+                      type="button"
+                      disabled={rebindBusy}
+                      onClick={() => void handleSendRebindOTP()}
+                      className="px-3 py-2 text-xs vr-btn-primary cursor-pointer inline-flex items-center gap-1.5"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      Send email OTP
+                    </button>
+                  ) : (
+                    <div className="space-y-2">
+                      {rebindOtpPreview && (
+                        <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                          Code: <span className="font-mono-tabular font-bold">{rebindOtpPreview}</span>
+                        </p>
+                      )}
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={rebindOtpInput}
+                        onChange={(e) => setRebindOtpInput(e.target.value.replace(/\D/g, ''))}
+                        placeholder="6-digit OTP"
+                        className="w-full px-3 py-1.5 font-mono-tabular text-sm border vr-control"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-primary)',
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={rebindBusy || !rebindFaceMatched || rebindOtpInput.length < 6}
+                  onClick={() => void handleRebindSubmit('face_plus_otp')}
+                  className="px-4 py-2.5 text-xs vr-btn-primary cursor-pointer"
+                >
+                  Approve automated device transfer
+                </button>
+                <button
+                  type="button"
+                  disabled={rebindBusy}
+                  onClick={() => void handleRebindSubmit('admin_manual')}
+                  className="px-4 py-2.5 text-xs border vr-control cursor-pointer inline-flex items-center gap-1.5"
+                  style={{ borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
+                >
+                  <ShieldAlert className="w-3.5 h-3.5" />
+                  Submit manual IT ticket
+                </button>
+              </div>
+
+              {myRebindRequests.length > 0 && (
+                <div className="pt-4 border-t space-y-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <p className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    Recent transfer requests
+                  </p>
+                  <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                    {myRebindRequests.map((req) => (
+                      <div key={req.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                        <div>
+                          <p className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                            {req.oldDeviceLabel} to {req.newDeviceLabel}
+                          </p>
+                          <p className="font-mono-tabular text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                            {new Date(req.requestedAt).toLocaleDateString()}
+                          </p>
+                        </div>
+                        <StatusStamp
+                          tone={
+                            req.status === 'approved'
+                              ? 'verified'
+                              : req.status === 'rejected'
+                              ? 'alert'
+                              : 'amber'
+                          }
+                          label={
+                            req.status === 'approved'
+                              ? 'Approved'
+                              : req.status === 'rejected'
+                              ? 'Rejected'
+                              : 'Pending'
+                          }
+                        />
+                      </div>
+                    ))}
                   </div>
-                  <div className="flex justify-between">
-                    <span style={{ color: 'var(--text-muted)' }}>QR token</span>
-                    <span className="font-mono-tabular" style={{ color: 'var(--text-primary)' }}>
-                      {historyDetail.record.qrTokenId ?? '—'}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span style={{ color: 'var(--text-muted)' }}>Location</span>
-                    <span style={{ color: historyDetail.record.locationVerified ? 'var(--status-ok)' : 'var(--status-err)' }}>
-                      {historyDetail.record.locationVerified ? 'Verified' : 'Unverified'}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span style={{ color: 'var(--text-muted)' }}>Device binding</span>
-                    <span style={{ color: historyDetail.record.deviceVerified ? 'var(--status-ok)' : 'var(--status-warn)' }}>
-                      {historyDetail.record.deviceVerified ? 'Matched' : 'Flagged / waived'}
-                    </span>
-                  </div>
-                </>
-              ) : (
-                <p style={{ color: 'var(--text-muted)' }}>No attendance record logged yet.</p>
+                </div>
               )}
             </div>
-
-            <button
-              type="button"
-              onClick={() => setHistoryDetail(null)}
-              className="vr-btn-primary w-full h-10 rounded-xl text-sm cursor-pointer"
-            >
-              Close
-            </button>
           </div>
-        </div>
-      )}
+        )}
+
+        {/* TAB 4: ATTENDANCE HISTORY (Stamped Manifest Table Matching Spec Wireframe) */}
+        {tab === 'history' && (
+          <div className="space-y-4">
+            <div className="vr-surface">
+              <div
+                className="px-4 sm:px-5 py-3.5 border-b flex flex-wrap items-center justify-between gap-2"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                <div className="flex items-center gap-3">
+                  <span className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                    Session ledger
+                  </span>
+                  <span className="font-mono-tabular text-xs" style={{ color: 'var(--text-muted)' }}>
+                    {presentCount}/{countedSessions.length} attended
+                  </span>
+                </div>
+                <span className="text-xs flex items-center gap-1.5" style={{ color: 'var(--text-muted)' }}>
+                  <Info className="w-3.5 h-3.5" />
+                  Cancelled occurrences are excluded from your total
+                </span>
+              </div>
+
+              <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                {historyRows.map(({ session, record }) => {
+                  const dateLabel = new Date(session.scheduledStart).toLocaleDateString(undefined, {
+                    month: 'short',
+                    day: 'numeric',
+                  });
+                  const isCancelled =
+                    session.status === 'cancelled' || session.status === 'cancelled_midway';
+
+                  let stamp: { tone: StampTone; label: string; glyph: string };
+                  if (isCancelled && !record) {
+                    stamp = { tone: 'neutral', label: 'Cancelled', glyph: '–' };
+                  } else if (record) {
+                    stamp = statusStampProps(record.status);
+                  } else if (session.status === 'scheduled' || session.status === 'live') {
+                    stamp = {
+                      tone: session.status === 'live' ? 'gold' : 'neutral',
+                      label: session.status === 'live' ? 'Live' : 'Scheduled',
+                      glyph: session.status === 'live' ? '◆' : '○',
+                    };
+                  } else {
+                    stamp = { tone: 'alert', label: 'Absent', glyph: '✕' };
+                  }
+
+                  return (
+                    <div
+                      key={session.id}
+                      className="px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs sm:text-sm"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+                          <span
+                            className="font-mono-tabular text-xs w-14 shrink-0"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            {dateLabel}
+                          </span>
+                          <span
+                            className="font-mono-tabular font-semibold"
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            {session.courseCode}
+                          </span>
+                          <span style={{ color: 'var(--text-primary)' }}>{session.room}</span>
+                        </div>
+                        {isCancelled && !record && (
+                          <p className="text-xs mt-1 sm:ml-[4.25rem]" style={{ color: 'var(--text-muted)' }}>
+                            Cancelled — excluded from your record
+                          </p>
+                        )}
+                        {record?.overrideReason && (
+                          <p className="text-xs mt-1 sm:ml-[4.25rem]" style={{ color: 'var(--text-secondary)' }}>
+                            {record.overrideReason}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="sm:shrink-0 self-start sm:self-center">
+                        <StatusStamp {...stamp} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* Mobile Bottom Navigation Bar (<md) */}
+      <nav
+        aria-label="Student sections"
+        className="fixed bottom-0 inset-x-0 z-40 md:hidden border-t pb-safe grid"
+        style={{
+          gridTemplateColumns: `repeat(${navItems.length}, minmax(0, 1fr))`,
+          backgroundColor: 'var(--bg-surface)',
+          borderColor: 'var(--border-subtle)',
+        }}
+      >
+        {navItems.map((item) => {
+          const active = tab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id)}
+              className="py-2.5 px-1 flex flex-col items-center justify-center gap-1 text-[11px] font-medium cursor-pointer border-t-2"
+              style={{
+                color: active ? 'var(--text-primary)' : 'var(--text-muted)',
+                borderColor: active ? 'var(--text-primary)' : 'transparent',
+              }}
+            >
+              {item.icon}
+              <span className="truncate max-w-full">{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
     </div>
   );
 };

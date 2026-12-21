@@ -1,19 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowLeft,
   Ban,
   CalendarClock,
-  CheckCircle2,
   Download,
   FileSpreadsheet,
   Play,
   QrCode,
   Search,
-  ShieldAlert,
   ShieldCheck,
   Square,
-  Users,
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
@@ -22,6 +18,9 @@ import { CourseSession, DirectoryUser } from '../types/attendance';
 import { RotatingQR } from './RotatingQR';
 import { ResponsiveDrawer } from './ResponsiveDrawer';
 import { TopBar } from './TopBar';
+import { StatusStamp } from './StatusStamp';
+import type { StampTone } from './StatusStamp';
+import { CampusLocationMap, CampusVenueMarker } from './CampusLocationMap';
 
 type TeacherView = 'live' | 'schedule' | 'reports';
 type RosterFilter = 'all' | 'checked_in' | 'flagged' | 'missing';
@@ -38,6 +37,27 @@ function formatTime(iso: string): string {
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+function sessionStatusStamp(status: CourseSession['status']): {
+  tone: StampTone;
+  label: string;
+  glyph: string;
+} {
+  switch (status) {
+    case 'live':
+      return { tone: 'verified', label: 'Live', glyph: '●' };
+    case 'scheduled':
+      return { tone: 'neutral', label: 'Scheduled', glyph: '○' };
+    case 'completed':
+      return { tone: 'neutral', label: 'Completed', glyph: '●' };
+    case 'cancelled_midway':
+      return { tone: 'amber', label: 'Halted', glyph: '▲' };
+    case 'cancelled':
+      return { tone: 'alert', label: 'Cancelled', glyph: '–' };
+    default:
+      return { tone: 'neutral', label: String(status), glyph: '○' };
+  }
 }
 
 export const TeacherPortal: React.FC = () => {
@@ -91,6 +111,27 @@ export const TeacherPortal: React.FC = () => {
 
   const [selectedStartId, setSelectedStartId] = useState<string>(
     scheduledSessions[0]?.id ?? ''
+  );
+
+  const campusVenues: CampusVenueMarker[] = useMemo(
+    () =>
+      teacherSessions
+        .filter(
+          (s) =>
+            (s.status === 'live' || s.status === 'scheduled') &&
+            typeof s.beaconLat === 'number' &&
+            typeof s.beaconLng === 'number'
+        )
+        .map((s) => ({
+          id: s.id,
+          courseCode: s.courseCode,
+          title: s.title,
+          room: s.room,
+          status: s.status,
+          lat: s.beaconLat as number,
+          lng: s.beaconLng as number,
+        })),
+    [teacherSessions]
   );
 
   // Live roster rows
@@ -211,9 +252,9 @@ export const TeacherPortal: React.FC = () => {
   };
 
   const navItems: Array<{ id: TeacherView; label: string; icon: React.FC<{ className?: string }> }> = [
-    { id: 'live', label: 'Live Session', icon: QrCode },
-    { id: 'schedule', label: 'Sessions & Cancel', icon: CalendarClock },
-    { id: 'reports', label: 'Reports & CSV', icon: FileSpreadsheet },
+    { id: 'live', label: 'Live session', icon: QrCode },
+    { id: 'schedule', label: 'Sessions and cancel', icon: CalendarClock },
+    { id: 'reports', label: 'Reports and CSV', icon: FileSpreadsheet },
   ];
 
   const inspectedRow = inspectStudent
@@ -223,7 +264,7 @@ export const TeacherPortal: React.FC = () => {
   return (
     <div className="min-h-dvh flex flex-col overflow-x-clip">
       <TopBar
-        contextLabel={`Teacher Portal · ${auth.name} (${auth.universityId})`}
+        contextLabel={`Faculty — ${auth.name} (${auth.universityId})`}
         onMenuClick={() => setDrawerOpen(true)}
         menuLabel="Open Teacher navigation"
         showMenuBelow="lg"
@@ -234,14 +275,14 @@ export const TeacherPortal: React.FC = () => {
           className="border-b px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
           style={{
             backgroundColor: 'var(--accent-soft)',
-            borderColor: 'var(--accent)',
+            borderColor: 'var(--foil-gold)',
             color: 'var(--text-primary)',
           }}
         >
           <div className="flex items-center gap-2 min-w-0">
             <ShieldCheck className="w-4 h-4 shrink-0" style={{ color: 'var(--accent-text)' }} />
             <span className="truncate">
-              <strong className="font-semibold">IT Support View</strong> · Viewing{' '}
+              <strong className="font-semibold">IT support view</strong> — viewing{' '}
               {auth.name} ({auth.email})
               {auth.impersonatedBy ? ` as ${auth.impersonatedBy.email}` : ''}
             </span>
@@ -250,7 +291,7 @@ export const TeacherPortal: React.FC = () => {
             <button
               type="button"
               onClick={() => void exitITSupportView()}
-              className="h-8 px-3 rounded-lg text-xs font-semibold border cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              className="vr-control h-8 px-3 text-xs font-semibold border cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
               style={{
                 backgroundColor: 'var(--bg-surface)',
                 borderColor: 'var(--border-strong)',
@@ -258,7 +299,7 @@ export const TeacherPortal: React.FC = () => {
               }}
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              Return to IT Console
+              Return to IT console
             </button>
           )}
         </div>
@@ -274,15 +315,15 @@ export const TeacherPortal: React.FC = () => {
           }}
         >
           <div className="space-y-6">
-            <div className="px-2 space-y-0.5">
-              <p className="text-xs font-medium" style={{ color: 'var(--accent-text)' }}>
-                Faculty Workspace
-              </p>
+            <div className="px-2 space-y-1 border-b pb-4" style={{ borderColor: 'var(--border-subtle)' }}>
               <p className="font-display text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
                 {auth.name}
               </p>
-              <p className="font-mono-tabular text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                {auth.authMethod === 'teacher_sso' ? 'University SSO' : 'Credentials + MFA'}
+              <p className="font-mono-tabular text-xs" style={{ color: 'var(--text-muted)' }}>
+                {auth.universityId}
+              </p>
+              <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                {auth.authMethod === 'teacher_sso' ? 'University SSO' : 'Password with MFA'}
               </p>
             </div>
 
@@ -295,10 +336,11 @@ export const TeacherPortal: React.FC = () => {
                     key={item.id}
                     type="button"
                     onClick={() => setView(item.id)}
-                    className="w-full h-10 px-3 rounded-lg flex items-center gap-2.5 text-sm font-medium transition-colors cursor-pointer whitespace-nowrap"
+                    className="vr-control w-full h-10 px-3 flex items-center gap-2.5 text-sm font-medium transition-colors cursor-pointer whitespace-nowrap border"
                     style={{
-                      backgroundColor: active ? 'var(--accent-soft)' : 'transparent',
-                      color: active ? 'var(--accent-text)' : 'var(--text-secondary)',
+                      backgroundColor: active ? 'var(--bg-surface-alt)' : 'transparent',
+                      borderColor: active ? 'var(--border-strong)' : 'transparent',
+                      color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
                     }}
                   >
                     <Icon className="w-4 h-4 shrink-0" />
@@ -319,7 +361,7 @@ export const TeacherPortal: React.FC = () => {
             <p className="font-medium" style={{ color: 'var(--text-secondary)' }}>
               Assigned courses
             </p>
-            <p className="font-mono-tabular">{assignedCourseCodes.join(' · ')}</p>
+            <p className="font-mono-tabular">{assignedCourseCodes.join(', ')}</p>
           </div>
         </aside>
 
@@ -330,15 +372,15 @@ export const TeacherPortal: React.FC = () => {
           title={auth.name}
           subtitle={
             auth.authMethod === 'teacher_sso'
-              ? 'Teacher · University SSO'
-              : 'Teacher · MFA Verified'
+              ? 'Faculty — University SSO'
+              : 'Faculty — MFA verified'
           }
           footer={
             <div className="text-xs space-y-1" style={{ color: 'var(--text-muted)' }}>
               <p className="font-medium" style={{ color: 'var(--text-secondary)' }}>
                 Assigned courses
               </p>
-              <p className="font-mono-tabular">{assignedCourseCodes.join(' · ')}</p>
+              <p className="font-mono-tabular">{assignedCourseCodes.join(', ')}</p>
             </div>
           }
         >
@@ -353,10 +395,11 @@ export const TeacherPortal: React.FC = () => {
                   setView(item.id);
                   setDrawerOpen(false);
                 }}
-                className="w-full min-h-[44px] px-3.5 rounded-lg flex items-center gap-3 text-sm font-medium transition-colors cursor-pointer"
+                className="vr-control w-full min-h-[44px] px-3.5 flex items-center gap-3 text-sm font-medium transition-colors cursor-pointer border"
                 style={{
-                  backgroundColor: active ? 'var(--accent-soft)' : 'transparent',
-                  color: active ? 'var(--accent-text)' : 'var(--text-secondary)',
+                  backgroundColor: active ? 'var(--bg-surface-alt)' : 'transparent',
+                  borderColor: active ? 'var(--border-strong)' : 'transparent',
+                  color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
                 }}
               >
                 <Icon className="w-4 h-4 shrink-0" />
@@ -374,19 +417,14 @@ export const TeacherPortal: React.FC = () => {
               {liveSession ? (
                 <>
                   {/* Top action header */}
-                  <div className="flex flex-wrap items-end justify-between gap-4">
-                    <div className="space-y-1">
-                      <div
-                        className="text-xs font-mono-tabular flex items-center gap-2"
-                        style={{ color: 'var(--status-ok)' }}
-                      >
-                        <span
-                          className="w-2 h-2 rounded-full animate-pulse"
-                          style={{ backgroundColor: 'var(--status-ok)' }}
-                          aria-hidden="true"
-                        />
-                        <span>
-                          Live · {liveSession.courseCode} {liveSession.section} ·{' '}
+                  <div className="flex flex-wrap items-end justify-between gap-4 border-b pb-4" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <StatusStamp tone="verified" label="Live" framed />
+                        <span className="font-mono-tabular text-xs" style={{ color: 'var(--text-secondary)' }}>
+                          {liveSession.courseCode} {liveSession.section}
+                        </span>
+                        <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
                           {liveSession.room}
                         </span>
                       </div>
@@ -402,7 +440,7 @@ export const TeacherPortal: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => triggerRandomReverify(liveSession.id)}
-                        className="h-10 px-4 rounded-xl text-xs font-semibold border cursor-pointer whitespace-nowrap transition-colors"
+                        className="vr-control h-10 px-4 text-xs font-semibold border cursor-pointer whitespace-nowrap transition-colors"
                         style={{
                           backgroundColor: 'var(--bg-surface)',
                           borderColor: 'var(--border-strong)',
@@ -417,9 +455,10 @@ export const TeacherPortal: React.FC = () => {
                           setCancelTarget(liveSession);
                           setCancelReason('');
                         }}
-                        className="h-10 px-4 rounded-xl text-xs font-semibold border cursor-pointer whitespace-nowrap"
+                        className="vr-control h-10 px-4 text-xs font-semibold border cursor-pointer whitespace-nowrap"
                         style={{
-                          borderColor: 'var(--status-warn)',
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--status-warn-border)',
                           color: 'var(--status-warn)',
                         }}
                       >
@@ -428,10 +467,10 @@ export const TeacherPortal: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setConfirmEndOpen(true)}
-                        className="h-10 px-4 rounded-xl text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap"
+                        className="vr-control h-10 px-4 text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap"
                         style={{
-                          backgroundColor: 'var(--status-err)',
-                          color: '#ffffff',
+                          backgroundColor: 'var(--alert-red)',
+                          color: '#EEF1F0',
                         }}
                       >
                         <Square className="w-3.5 h-3.5 fill-current" />
@@ -440,16 +479,16 @@ export const TeacherPortal: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Summary Strip (clean unboxed metrics separated by hairlines) */}
+                  {/* Summary Strip (flat hairline cells) */}
                   <div
-                    className="vr-surface rounded-2xl grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x"
+                    className="vr-surface grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x"
                     style={{ borderColor: 'var(--border-subtle)' }}
                   >
                     {[
                       { label: 'Enrolled', value: counts.enrolled, color: 'var(--text-primary)' },
                       { label: 'Checked in', value: counts.checkedIn, color: 'var(--status-ok)' },
                       { label: 'Flagged', value: counts.flagged, color: 'var(--status-warn)' },
-                      { label: 'Not yet checked in', value: counts.missing, color: 'var(--text-secondary)' },
+                      { label: 'Pending', value: counts.missing, color: 'var(--text-secondary)' },
                     ].map((stat) => (
                       <div
                         key={stat.label}
@@ -471,54 +510,59 @@ export const TeacherPortal: React.FC = () => {
 
                   {/* Projected QR + Live Roster 2-Column Split */}
                   <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-                    {/* Projected Rotating QR */}
-                    <section className="xl:col-span-5 vr-surface rounded-2xl p-6 sm:p-8 flex flex-col items-center justify-center">
-                      <RotatingQR
-                        token={qrToken}
-                        secondsLeft={qrSecondsLeft}
-                        totalSeconds={state.policySettings.qrRotationSeconds}
-                        size={232}
-                        courseCode={liveSession.courseCode}
-                        room={liveSession.room}
-                      />
-                    </section>
+                    {/* Projected Rotating QR + LASU Hall Pin */}
+                    <div className="xl:col-span-5 space-y-6">
+                      <section className="vr-surface p-6 sm:p-8 flex flex-col items-center justify-center">
+                        <RotatingQR
+                          token={qrToken}
+                          secondsLeft={qrSecondsLeft}
+                          totalSeconds={state.policySettings.qrRotationSeconds}
+                          size={232}
+                          courseCode={liveSession.courseCode}
+                          room={liveSession.room}
+                        />
+                      </section>
 
-                    {/* Live Roster Table */}
-                    <section className="xl:col-span-7 vr-surface rounded-2xl overflow-hidden flex flex-col">
+                      {campusVenues.length > 0 && (
+                        <CampusLocationMap
+                          venues={campusVenues}
+                          focusedVenueId={liveSession.id}
+                          heightClass="h-[220px]"
+                          title="Active hall geofence"
+                        />
+                      )}
+                    </div>
+
+                    {/* Live Roster Manifest */}
+                    <section className="xl:col-span-7 vr-surface flex flex-col">
                       <div
                         className="p-4 border-b flex flex-wrap items-center justify-between gap-3"
                         style={{ borderColor: 'var(--border-subtle)' }}
                       >
-                        {/* Segmented filter tabs */}
-                        <div
-                          className="flex items-center gap-1 p-1 rounded-lg overflow-x-auto"
-                          style={{ backgroundColor: 'var(--bg-surface-alt)' }}
-                        >
+                        <div className="flex items-center gap-1 overflow-x-auto">
                           {[
                             { id: 'all' as const, label: `All (${counts.enrolled})` },
-                            { id: 'checked_in' as const, label: `Checked In (${counts.checkedIn})` },
+                            { id: 'checked_in' as const, label: `Present (${counts.checkedIn})` },
                             { id: 'flagged' as const, label: `Flagged (${counts.flagged})` },
                             { id: 'missing' as const, label: `Pending (${counts.missing})` },
-                          ].map((t) => (
-                            <button
-                              key={t.id}
-                              type="button"
-                              onClick={() => setRosterFilter(t.id)}
-                              className="h-8 px-3 rounded-md text-xs font-medium whitespace-nowrap cursor-pointer transition-colors"
-                              style={{
-                                backgroundColor:
-                                  rosterFilter === t.id
-                                    ? 'var(--bg-surface)'
-                                    : 'transparent',
-                                color:
-                                  rosterFilter === t.id
-                                    ? 'var(--text-primary)'
-                                    : 'var(--text-secondary)',
-                              }}
-                            >
-                              {t.label}
-                            </button>
-                          ))}
+                          ].map((t) => {
+                            const active = rosterFilter === t.id;
+                            return (
+                              <button
+                                key={t.id}
+                                type="button"
+                                onClick={() => setRosterFilter(t.id)}
+                                className="vr-control h-8 px-3 text-xs font-medium whitespace-nowrap cursor-pointer border"
+                                style={{
+                                  backgroundColor: active ? 'var(--bg-surface-alt)' : 'transparent',
+                                  borderColor: active ? 'var(--border-strong)' : 'transparent',
+                                  color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                                }}
+                              >
+                                {t.label}
+                              </button>
+                            );
+                          })}
                         </div>
 
                         <div className="relative flex-1 min-w-[180px] max-w-[240px]">
@@ -531,7 +575,7 @@ export const TeacherPortal: React.FC = () => {
                             value={rosterSearch}
                             onChange={(e) => setRosterSearch(e.target.value)}
                             placeholder="Search student..."
-                            className="w-full h-9 pl-8 pr-3 rounded-lg text-xs border"
+                            className="vr-control w-full h-9 pl-8 pr-3 text-xs border"
                             style={{
                               backgroundColor: 'var(--bg-surface-alt)',
                               borderColor: 'var(--border-subtle)',
@@ -544,7 +588,7 @@ export const TeacherPortal: React.FC = () => {
                       <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
                         {filteredRoster.length === 0 ? (
                           <div
-                            className="p-8 text-center text-sm"
+                            className="p-8 text-sm"
                             style={{ color: 'var(--text-muted)' }}
                           >
                             No students match this filter.
@@ -570,61 +614,46 @@ export const TeacherPortal: React.FC = () => {
                                   {user.name}
                                 </div>
                                 <div
-                                  className="text-xs font-mono-tabular flex flex-wrap items-center gap-2"
+                                  className="text-xs font-mono-tabular flex flex-wrap items-center gap-x-3 gap-y-0.5"
                                   style={{ color: 'var(--text-muted)' }}
                                 >
                                   <span>{user.matricNumber ?? user.universityId}</span>
-                                  {user.level && (
-                                    <>
-                                      <span aria-hidden="true">·</span>
-                                      <span>{user.level}</span>
-                                    </>
-                                  )}
-                                  {record?.createdAt && (
-                                    <>
-                                      <span aria-hidden="true">·</span>
-                                      <span>{formatTime(record.createdAt)}</span>
-                                    </>
-                                  )}
+                                  {user.level && <span>{user.level}</span>}
+                                  {record?.createdAt && <span>{formatTime(record.createdAt)}</span>}
                                   {record?.faceMatchScore !== null &&
                                     record?.faceMatchScore !== undefined && (
-                                      <>
-                                        <span aria-hidden="true">·</span>
-                                        <span>
-                                          cosine {record.faceMatchScore.toFixed(2)}
-                                        </span>
-                                      </>
+                                      <span>cosine {record.faceMatchScore.toFixed(2)}</span>
                                     )}
                                 </div>
                               </div>
 
-                              <div className="shrink-0 flex items-center gap-2 text-xs font-semibold">
+                              <div className="shrink-0">
                                 {bucket === 'flagged' ? (
-                                  <span
-                                    className="inline-flex items-center gap-1"
-                                    style={{ color: 'var(--status-warn)' }}
-                                  >
-                                    <AlertTriangle className="w-3.5 h-3.5" />
-                                    {pendingFlag
-                                      ? pendingFlag.flagType.replace('_', ' ')
-                                      : 'Flagged'}
-                                  </span>
+                                  <StatusStamp
+                                    tone="amber"
+                                    label={
+                                      pendingFlag
+                                        ? pendingFlag.flagType.replace('_', ' ')
+                                        : 'Flagged'
+                                    }
+                                  />
                                 ) : bucket === 'checked_in' ? (
-                                  <span
-                                    className="inline-flex items-center gap-1"
-                                    style={{ color: 'var(--status-ok)' }}
-                                  >
-                                    <CheckCircle2 className="w-3.5 h-3.5" />
-                                    {record?.status === 'manual_verification'
-                                      ? 'Manual verify'
-                                      : record?.status === 'manual_override'
-                                      ? 'Override'
-                                      : 'Present'}
-                                  </span>
+                                  <StatusStamp
+                                    tone={
+                                      record?.status === 'manual_override'
+                                        ? 'gold'
+                                        : 'verified'
+                                    }
+                                    label={
+                                      record?.status === 'manual_verification'
+                                        ? 'Manual'
+                                        : record?.status === 'manual_override'
+                                        ? 'Override'
+                                        : 'Present'
+                                    }
+                                  />
                                 ) : (
-                                  <span style={{ color: 'var(--text-muted)' }}>
-                                    Not checked in
-                                  </span>
+                                  <StatusStamp tone="neutral" label="Pending" />
                                 )}
                               </div>
                             </button>
@@ -636,21 +665,20 @@ export const TeacherPortal: React.FC = () => {
                 </>
               ) : (
                 /* No Live Session Empty State */
-                <div className="vr-surface rounded-2xl p-10 text-center space-y-5 max-w-xl mx-auto">
-                  <QrCode
-                    className="w-10 h-10 mx-auto"
-                    style={{ color: 'var(--accent-text)' }}
-                  />
-                  <div className="space-y-2">
-                    <h2
-                      className="font-display text-xl font-bold"
+                <div className="vr-surface p-8 sm:p-10 space-y-5 max-w-2xl">
+                  <div className="flex items-center gap-2.5">
+                    <QrCode className="w-5 h-5" style={{ color: 'var(--text-primary)' }} />
+                    <StatusStamp tone="neutral" label="Idle" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <h1
+                      className="font-display text-2xl font-bold tracking-tight"
                       style={{ color: 'var(--text-primary)' }}
                     >
-                      No live session right now
-                    </h2>
+                      No live session active
+                    </h1>
                     <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                      Select one of your assigned courses below to begin rotating
-                      QR projection and live roster tracking.
+                      Select one of your assigned Lagos State University classes below to begin rotating QR projection and live roster tracking.
                     </p>
                   </div>
                   {scheduledSessions.length > 0 ? (
@@ -658,7 +686,7 @@ export const TeacherPortal: React.FC = () => {
                       <select
                         value={selectedStartId || scheduledSessions[0].id}
                         onChange={(e) => setSelectedStartId(e.target.value)}
-                        className="flex-1 h-11 px-3 rounded-xl text-sm border"
+                        className="vr-control flex-1 h-11 px-3 text-sm border"
                         style={{
                           backgroundColor: 'var(--bg-surface-alt)',
                           borderColor: 'var(--border-subtle)',
@@ -667,7 +695,7 @@ export const TeacherPortal: React.FC = () => {
                       >
                         {scheduledSessions.map((s) => (
                           <option key={s.id} value={s.id}>
-                            {s.courseCode} · {s.title} ({s.room})
+                            {s.courseCode} — {s.title} ({s.room})
                           </option>
                         ))}
                       </select>
@@ -676,7 +704,7 @@ export const TeacherPortal: React.FC = () => {
                         onClick={() =>
                           startSession(selectedStartId || scheduledSessions[0].id)
                         }
-                        className="vr-btn-primary h-11 px-5 rounded-xl text-sm cursor-pointer inline-flex items-center justify-center gap-2 whitespace-nowrap"
+                        className="vr-btn-primary h-11 px-5 text-sm cursor-pointer inline-flex items-center justify-center gap-2 whitespace-nowrap"
                       >
                         <Play className="w-4 h-4 fill-current" />
                         Start session
@@ -686,9 +714,9 @@ export const TeacherPortal: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setView('schedule')}
-                      className="vr-btn-primary h-11 px-5 rounded-xl text-sm cursor-pointer"
+                      className="vr-btn-primary h-11 px-5 text-sm cursor-pointer"
                     >
-                      View all sessions
+                      View assigned sessions
                     </button>
                   )}
                 </div>
@@ -704,105 +732,105 @@ export const TeacherPortal: React.FC = () => {
                   className="font-display text-2xl font-bold tracking-tight"
                   style={{ color: 'var(--text-primary)' }}
                 >
-                  Assigned sessions & cancellation
+                  Assigned sessions and cancellation
                 </h1>
                 <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                  Only classes assigned to {auth.name} are shown. Cancelling
-                  hides the Check In button for students and preserves records if
-                  halted midway.
+                  Only classes assigned to {auth.name} are listed. Cancelling hides check-in for students and preserves records if halted midway.
                 </p>
               </div>
 
-              <div className="vr-surface rounded-2xl divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-                {teacherSessions.map((ses) => (
-                  <div
-                    key={ses.id}
-                    className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                    style={{ borderColor: 'var(--border-subtle)' }}
-                  >
-                    <div className="space-y-1 min-w-0">
-                      <div
-                        className="text-xs font-mono-tabular flex flex-wrap items-center gap-2"
-                        style={{ color: 'var(--text-muted)' }}
-                      >
-                        <span>{ses.courseCode}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{ses.section}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{ses.room}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{formatShortDate(ses.scheduledStart)}</span>
-                      </div>
-                      <h3
-                        className="font-display text-base font-semibold"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
-                        {ses.title}
-                      </h3>
-                      {ses.cancellationReason && (
-                        <p className="text-xs" style={{ color: 'var(--status-err)' }}>
-                          {ses.status === 'cancelled_midway' ? 'Cancelled midway: ' : 'Cancelled: '}
-                          {ses.cancellationReason}
-                        </p>
-                      )}
-                    </div>
+              {campusVenues.length > 0 && (
+                <CampusLocationMap
+                  venues={campusVenues}
+                  focusedVenueId={liveSession?.id ?? null}
+                  heightClass="h-[240px]"
+                  title="Assigned LASU lecture halls"
+                />
+              )}
 
-                    <div className="flex items-center gap-2.5 shrink-0">
-                      {ses.status === 'live' && (
-                        <button
-                          type="button"
-                          onClick={() => setView('live')}
-                          className="vr-btn-primary h-9 px-4 rounded-lg text-xs cursor-pointer whitespace-nowrap"
+              <div className="vr-surface divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                {teacherSessions.map((ses) => {
+                  const stamp = sessionStatusStamp(ses.status);
+                  return (
+                    <div
+                      key={ses.id}
+                      className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div
+                          className="text-xs font-mono-tabular flex flex-wrap items-center gap-x-3 gap-y-0.5"
+                          style={{ color: 'var(--text-muted)' }}
                         >
-                          Open live QR
-                        </button>
-                      )}
-                      {ses.status === 'scheduled' && (
-                        <>
+                          <span>{ses.courseCode} {ses.section}</span>
+                          <span>{ses.room}</span>
+                          <span>{formatShortDate(ses.scheduledStart)}</span>
+                        </div>
+                        <h3
+                          className="font-display text-base font-semibold"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          {ses.title}
+                        </h3>
+                        {ses.cancellationReason && (
+                          <p className="text-xs" style={{ color: 'var(--status-err)' }}>
+                            {ses.status === 'cancelled_midway' ? 'Halted midway — ' : 'Cancelled — '}
+                            {ses.cancellationReason}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        {ses.status === 'live' && (
                           <button
                             type="button"
-                            onClick={() => {
-                              startSession(ses.id);
-                              setView('live');
-                            }}
-                            className="vr-btn-primary h-9 px-4 rounded-lg text-xs cursor-pointer whitespace-nowrap"
+                            onClick={() => setView('live')}
+                            className="vr-btn-primary h-9 px-4 text-xs cursor-pointer whitespace-nowrap"
                           >
-                            Start session
+                            Open live QR
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setCancelTarget(ses);
-                              setCancelReason('');
-                            }}
-                            className="h-9 px-3.5 rounded-lg text-xs font-semibold border cursor-pointer whitespace-nowrap"
-                            style={{
-                              borderColor: 'var(--status-err)',
-                              color: 'var(--status-err)',
-                            }}
-                          >
-                            Cancel class
-                          </button>
-                        </>
-                      )}
-                      {(ses.status === 'completed' ||
-                        ses.status === 'cancelled' ||
-                        ses.status === 'cancelled_midway') && (
-                        <span
-                          className="text-xs font-mono-tabular font-medium"
-                          style={{
-                            color:
-                              ses.status === 'completed'
-                                ? 'var(--text-muted)'
-                                : 'var(--status-err)',
-                          }}
-                        >
-                          {ses.status.replace('_', ' ')}
-                        </span>
-                      )}
+                        )}
+                        {ses.status === 'scheduled' && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                startSession(ses.id);
+                                setView('live');
+                              }}
+                              className="vr-btn-primary h-9 px-4 text-xs cursor-pointer whitespace-nowrap"
+                            >
+                              Start session
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCancelTarget(ses);
+                                setCancelReason('');
+                              }}
+                              className="vr-control h-9 px-3.5 text-xs font-semibold border cursor-pointer whitespace-nowrap"
+                              style={{
+                                borderColor: 'var(--status-err-border)',
+                                color: 'var(--status-err)',
+                              }}
+                            >
+                              Cancel class
+                            </button>
+                          </>
+                        )}
+                        {(ses.status === 'completed' ||
+                          ses.status === 'cancelled' ||
+                          ses.status === 'cancelled_midway') && (
+                          <StatusStamp
+                            tone={stamp.tone}
+                            glyph={stamp.glyph}
+                            label={stamp.label}
+                          />
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -819,15 +847,14 @@ export const TeacherPortal: React.FC = () => {
                     Attendance reports
                   </h1>
                   <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                    Cancelled classes are excluded from attendance percentages;
-                    midway cancellations preserve recorded check-ins.
+                    Cancelled classes are excluded from attendance percentages. Midway halts preserve recorded check-ins.
                   </p>
                 </div>
 
                 <button
                   type="button"
                   onClick={handleExportCSV}
-                  className="vr-btn-primary h-10 px-4 rounded-xl text-xs cursor-pointer inline-flex items-center gap-2 whitespace-nowrap"
+                  className="vr-btn-primary h-10 px-4 text-xs cursor-pointer inline-flex items-center gap-2 whitespace-nowrap"
                 >
                   <Download className="w-4 h-4" />
                   Export CSV
@@ -838,7 +865,7 @@ export const TeacherPortal: React.FC = () => {
                 <select
                   value={selectedCourseFilter}
                   onChange={(e) => setSelectedCourseFilter(e.target.value)}
-                  className="h-10 px-3 rounded-xl text-xs font-medium border"
+                  className="vr-control h-10 px-3 text-xs font-medium border"
                   style={{
                     backgroundColor: 'var(--bg-surface)',
                     borderColor: 'var(--border-subtle)',
@@ -862,7 +889,7 @@ export const TeacherPortal: React.FC = () => {
                     value={reportSearch}
                     onChange={(e) => setReportSearch(e.target.value)}
                     placeholder="Filter course or status..."
-                    className="w-full h-10 pl-8 pr-3 rounded-xl text-xs border"
+                    className="vr-control w-full h-10 pl-8 pr-3 text-xs border"
                     style={{
                       backgroundColor: 'var(--bg-surface)',
                       borderColor: 'var(--border-subtle)',
@@ -872,8 +899,8 @@ export const TeacherPortal: React.FC = () => {
                 </div>
               </div>
 
-              {/* Phone Stacked Cards (<md) */}
-              <div className="md:hidden space-y-3">
+              {/* Phone Ledger (<md) */}
+              <div className="md:hidden vr-surface divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
                 {reportSessions.map((ses) => {
                   const recs = state.attendance.filter((a) => a.sessionId === ses.id);
                   const verified = recs.filter(
@@ -889,10 +916,12 @@ export const TeacherPortal: React.FC = () => {
                       : ses.enrolledStudentIds.length > 0
                       ? `${Math.round((verified / ses.enrolledStudentIds.length) * 100)}%`
                       : '0%';
+                  const stamp = sessionStatusStamp(ses.status);
                   return (
                     <article
                       key={ses.id}
-                      className="vr-surface rounded-2xl p-4 space-y-3"
+                      className="p-4 space-y-3"
+                      style={{ borderColor: 'var(--border-subtle)' }}
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0 space-y-0.5">
@@ -900,29 +929,16 @@ export const TeacherPortal: React.FC = () => {
                             className="font-mono-tabular text-[11px]"
                             style={{ color: 'var(--text-muted)' }}
                           >
-                            {formatShortDate(ses.scheduledStart)} · {ses.room}
+                            {formatShortDate(ses.scheduledStart)} — {ses.room}
                           </div>
                           <h3
                             className="font-display text-sm font-semibold truncate"
                             style={{ color: 'var(--text-primary)' }}
                           >
-                            {ses.courseCode} · {ses.title}
+                            {ses.courseCode} — {ses.title}
                           </h3>
                         </div>
-                        <span
-                          className="text-xs font-mono-tabular font-medium shrink-0"
-                          style={{
-                            color:
-                              ses.status === 'live'
-                                ? 'var(--status-ok)'
-                                : ses.status === 'cancelled' ||
-                                  ses.status === 'cancelled_midway'
-                                ? 'var(--status-err)'
-                                : 'var(--text-secondary)',
-                          }}
-                        >
-                          {ses.status.replace('_', ' ')}
-                        </span>
+                        <StatusStamp tone={stamp.tone} glyph={stamp.glyph} label={stamp.label} />
                       </div>
 
                       <div
@@ -968,7 +984,7 @@ export const TeacherPortal: React.FC = () => {
               </div>
 
               {/* Tablet & Desktop Table (md+) */}
-              <div className="hidden md:block vr-surface rounded-2xl overflow-x-auto">
+              <div className="hidden md:block vr-surface overflow-x-auto">
                 <table className="w-full text-sm border-collapse min-w-[640px]">
                   <thead>
                     <tr
@@ -1002,6 +1018,7 @@ export const TeacherPortal: React.FC = () => {
                           : ses.enrolledStudentIds.length > 0
                           ? `${Math.round((verified / ses.enrolledStudentIds.length) * 100)}%`
                           : '0%';
+                      const stamp = sessionStatusStamp(ses.status);
                       return (
                         <tr
                           key={ses.id}
@@ -1012,7 +1029,7 @@ export const TeacherPortal: React.FC = () => {
                               className="font-semibold"
                               style={{ color: 'var(--text-primary)' }}
                             >
-                              {ses.courseCode} · {ses.title}
+                              {ses.courseCode} — {ses.title}
                             </div>
                             <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
                               {ses.room}
@@ -1024,19 +1041,8 @@ export const TeacherPortal: React.FC = () => {
                           >
                             {formatShortDate(ses.scheduledStart)}
                           </td>
-                          <td
-                            className="px-5 py-3.5 text-xs font-medium"
-                            style={{
-                              color:
-                                ses.status === 'live'
-                                  ? 'var(--status-ok)'
-                                  : ses.status === 'cancelled' ||
-                                    ses.status === 'cancelled_midway'
-                                  ? 'var(--status-err)'
-                                  : 'var(--text-secondary)',
-                            }}
-                          >
-                            {ses.status.replace('_', ' ')}
+                          <td className="px-5 py-3.5">
+                            <StatusStamp tone={stamp.tone} glyph={stamp.glyph} label={stamp.label} />
                           </td>
                           <td className="px-5 py-3.5 font-mono-tabular text-right">
                             {verified}/{ses.enrolledStudentIds.length}
@@ -1066,17 +1072,16 @@ export const TeacherPortal: React.FC = () => {
         </main>
       </div>
 
-      {/* MANUAL OVERRIDE / EVIDENCE MODAL (Bottom Sheet on Phones) */}
+      {/* MANUAL OVERRIDE / EVIDENCE MODAL */}
       {inspectStudent && liveSession && (
         <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70"
           role="dialog"
           aria-modal="true"
         >
-          <div className="vr-surface rounded-t-2xl sm:rounded-2xl max-w-lg w-full max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-safe space-y-5">
-            <div className="sm:hidden w-10 h-1 rounded-full mx-auto -mt-1" style={{ backgroundColor: 'var(--border-strong)' }} />
-            <div className="flex items-start justify-between gap-3">
-              <div>
+          <div className="vr-surface max-w-lg w-full max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-safe space-y-5">
+            <div className="flex items-start justify-between gap-3 border-b pb-3" style={{ borderColor: 'var(--border-subtle)' }}>
+              <div className="space-y-0.5">
                 <h3
                   className="font-display text-lg font-bold"
                   style={{ color: 'var(--text-primary)' }}
@@ -1087,22 +1092,23 @@ export const TeacherPortal: React.FC = () => {
                   className="font-mono-tabular text-xs"
                   style={{ color: 'var(--text-muted)' }}
                 >
-                  {inspectStudent.matricNumber ?? inspectStudent.universityId} · {inspectStudent.department}
-                  {inspectStudent.level ? ` · ${inspectStudent.level}` : ''}
+                  {inspectStudent.matricNumber ?? inspectStudent.universityId} — {inspectStudent.department}
+                  {inspectStudent.level ? `, ${inspectStudent.level}` : ''}
                 </p>
                 <p
                   className="font-mono-tabular text-[11px]"
                   style={{ color: 'var(--text-muted)' }}
                 >
                   {inspectStudent.email}
-                  {inspectStudent.phone ? ` · ${inspectStudent.phone}` : ''}
+                  {inspectStudent.phone ? `, ${inspectStudent.phone}` : ''}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setInspectStudent(null)}
-                className="h-9 w-9 rounded-lg inline-flex items-center justify-center cursor-pointer"
+                className="vr-control h-9 w-9 inline-flex items-center justify-center cursor-pointer"
                 style={{ color: 'var(--text-secondary)' }}
+                aria-label="Close inspection dialog"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1110,19 +1116,16 @@ export const TeacherPortal: React.FC = () => {
 
             {inspectedRow?.pendingFlag && (
               <div
-                className="p-3.5 rounded-xl border text-xs space-y-1"
+                className="p-3.5 border text-xs space-y-1.5"
                 style={{
                   backgroundColor: 'var(--status-warn-soft)',
-                  borderColor: 'var(--status-warn)',
+                  borderColor: 'var(--status-warn-border)',
                 }}
               >
-                <div
-                  className="font-semibold flex items-center gap-1.5"
-                  style={{ color: 'var(--status-warn)' }}
-                >
-                  <ShieldAlert className="w-4 h-4" />
-                  {inspectedRow.pendingFlag.flagType.replace('_', ' ')}
-                </div>
+                <StatusStamp
+                  tone="amber"
+                  label={inspectedRow.pendingFlag.flagType.replace('_', ' ')}
+                />
                 <p style={{ color: 'var(--text-secondary)' }}>
                   {inspectedRow.pendingFlag.details}
                 </p>
@@ -1134,14 +1137,14 @@ export const TeacherPortal: React.FC = () => {
                 className="block text-xs font-medium"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                Required justification (logged immutably with teacher ID & timestamp)
+                Required justification (logged immutably with lecturer ID and timestamp)
               </label>
               <textarea
                 rows={3}
                 value={overrideReason}
                 onChange={(e) => setOverrideReason(e.target.value)}
-                placeholder="e.g., Confirmed student in front row; temporary Wi-Fi drop."
-                className="w-full p-3 rounded-xl text-sm border resize-none"
+                placeholder="Confirmed student in front row; temporary Wi-Fi drop."
+                className="vr-control w-full p-3 text-sm border resize-none"
                 style={{
                   backgroundColor: 'var(--bg-surface-alt)',
                   borderColor: 'var(--border-subtle)',
@@ -1159,16 +1162,16 @@ export const TeacherPortal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => handleOverride('manual_override')}
-                className="vr-btn-primary h-10 px-3 rounded-xl text-xs cursor-pointer"
+                className="vr-btn-primary h-10 px-3 text-xs cursor-pointer"
               >
                 Approve present
               </button>
               <button
                 type="button"
                 onClick={() => handleOverride('absent')}
-                className="h-10 px-3 rounded-xl text-xs font-semibold border cursor-pointer"
+                className="vr-control h-10 px-3 text-xs font-semibold border cursor-pointer"
                 style={{
-                  borderColor: 'var(--status-err)',
+                  borderColor: 'var(--status-err-border)',
                   color: 'var(--status-err)',
                 }}
               >
@@ -1177,7 +1180,7 @@ export const TeacherPortal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => handleOverride('flagged', true)}
-                className="h-10 px-3 rounded-xl text-xs font-semibold border cursor-pointer"
+                className="vr-control h-10 px-3 text-xs font-semibold border cursor-pointer"
                 style={{
                   borderColor: 'var(--border-strong)',
                   color: 'var(--text-primary)',
@@ -1190,16 +1193,15 @@ export const TeacherPortal: React.FC = () => {
         </div>
       )}
 
-      {/* CANCEL CLASS MODAL (Bottom Sheet on Phones) */}
+      {/* CANCEL CLASS MODAL */}
       {cancelTarget && (
         <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70"
           role="dialog"
           aria-modal="true"
         >
-          <div className="vr-surface rounded-t-2xl sm:rounded-2xl max-w-md w-full max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-safe space-y-5">
-            <div className="sm:hidden w-10 h-1 rounded-full mx-auto -mt-1" style={{ backgroundColor: 'var(--border-strong)' }} />
-            <div className="flex items-center justify-between">
+          <div className="vr-surface max-w-md w-full max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-safe space-y-5">
+            <div className="flex items-center justify-between border-b pb-3" style={{ borderColor: 'var(--border-subtle)' }}>
               <h3
                 className="font-display text-lg font-bold flex items-center gap-2"
                 style={{ color: 'var(--text-primary)' }}
@@ -1210,16 +1212,17 @@ export const TeacherPortal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setCancelTarget(null)}
-                className="h-9 w-9 rounded-lg inline-flex items-center justify-center cursor-pointer"
+                className="vr-control h-9 w-9 inline-flex items-center justify-center cursor-pointer"
                 style={{ color: 'var(--text-secondary)' }}
+                aria-label="Close cancellation dialog"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
               {cancelTarget.status === 'live'
-                ? 'Existing check-ins will be preserved and the session will be marked cancelled_midway.'
-                : 'No attendance records will be created and students will see this cancellation notice instead of Check In.'}
+                ? 'Existing check-ins will be preserved and the session will be marked halted midway.'
+                : 'No attendance records will be created and students will see this cancellation notice instead of check-in.'}
             </p>
             <div className="flex flex-wrap gap-2">
               {['Instructor illness', 'University closure', 'Room issue'].map(
@@ -1228,15 +1231,15 @@ export const TeacherPortal: React.FC = () => {
                     key={preset}
                     type="button"
                     onClick={() => setCancelReason(preset)}
-                    className="h-8 px-3 rounded-lg text-xs border cursor-pointer"
+                    className="vr-control h-8 px-3 text-xs border cursor-pointer"
                     style={{
                       backgroundColor:
                         cancelReason === preset
-                          ? 'var(--accent-soft)'
+                          ? 'var(--bg-surface-hover)'
                           : 'var(--bg-surface-alt)',
                       borderColor:
                         cancelReason === preset
-                          ? 'var(--accent)'
+                          ? 'var(--border-strong)'
                           : 'var(--border-subtle)',
                       color: 'var(--text-primary)',
                     }}
@@ -1251,7 +1254,7 @@ export const TeacherPortal: React.FC = () => {
               value={cancelReason}
               onChange={(e) => setCancelReason(e.target.value)}
               placeholder="Reason shown to students..."
-              className="w-full p-3 rounded-xl text-sm border resize-none"
+              className="vr-control w-full p-3 text-sm border resize-none"
               style={{
                 backgroundColor: 'var(--bg-surface-alt)',
                 borderColor: 'var(--border-subtle)',
@@ -1264,16 +1267,15 @@ export const TeacherPortal: React.FC = () => {
                   type="checkbox"
                   checked={singleOccurrenceOnly}
                   onChange={(e) => setSingleOccurrenceOnly(e.target.checked)}
-                  className="accent-[#facc15]"
                 />
-                Cancel only this single occurrence (keep weekly series)
+                Cancel only this occurrence and keep the weekly series
               </label>
             )}
             <div className="flex gap-3">
               <button
                 type="button"
                 onClick={() => setCancelTarget(null)}
-                className="flex-1 h-10 rounded-xl text-sm font-medium border cursor-pointer"
+                className="vr-control flex-1 h-10 text-sm font-medium border cursor-pointer"
                 style={{
                   borderColor: 'var(--border-subtle)',
                   color: 'var(--text-secondary)',
@@ -1291,10 +1293,10 @@ export const TeacherPortal: React.FC = () => {
                   );
                   setCancelTarget(null);
                 }}
-                className="flex-1 h-10 rounded-xl text-sm font-semibold cursor-pointer"
+                className="vr-control flex-1 h-10 text-sm font-semibold cursor-pointer"
                 style={{
-                  backgroundColor: 'var(--status-err)',
-                  color: '#ffffff',
+                  backgroundColor: 'var(--alert-red)',
+                  color: '#EEF1F0',
                 }}
               >
                 Confirm cancellation
@@ -1304,15 +1306,14 @@ export const TeacherPortal: React.FC = () => {
         </div>
       )}
 
-      {/* END SESSION CONFIRMATION (Bottom Sheet on Phones) */}
+      {/* END SESSION CONFIRMATION */}
       {confirmEndOpen && liveSession && (
         <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70"
           role="dialog"
           aria-modal="true"
         >
-          <div className="vr-surface rounded-t-2xl sm:rounded-2xl max-w-sm w-full max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-safe space-y-5">
-            <div className="sm:hidden w-10 h-1 rounded-full mx-auto -mt-1" style={{ backgroundColor: 'var(--border-strong)' }} />
+          <div className="vr-surface max-w-sm w-full max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-safe space-y-5">
             <h3
               className="font-display text-lg font-bold"
               style={{ color: 'var(--text-primary)' }}
@@ -1327,7 +1328,7 @@ export const TeacherPortal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setConfirmEndOpen(false)}
-                className="flex-1 h-10 rounded-xl text-sm font-medium border cursor-pointer"
+                className="vr-control flex-1 h-10 text-sm font-medium border cursor-pointer"
                 style={{
                   borderColor: 'var(--border-subtle)',
                   color: 'var(--text-secondary)',
@@ -1341,9 +1342,9 @@ export const TeacherPortal: React.FC = () => {
                   endSession(liveSession.id);
                   setConfirmEndOpen(false);
                 }}
-                className="vr-btn-primary flex-1 h-10 rounded-xl text-sm cursor-pointer"
+                className="vr-btn-primary flex-1 h-10 text-sm cursor-pointer"
               >
-                Finalize & lock
+                Finalize and lock
               </button>
             </div>
           </div>

@@ -32,37 +32,31 @@ export const ResponsiveDrawer: React.FC<ResponsiveDrawerProps> = ({
     };
   }, [open, onClose]);
 
+  if (!open) return null;
+
   return (
-    <div
-      className={`fixed inset-0 z-50 lg:hidden transition-opacity duration-200 ${
-        open ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'
-      }`}
-      aria-hidden={!open}
-    >
-      {/* Backdrop */}
+    <div className="fixed inset-0 z-50 lg:hidden">
       <button
         type="button"
         aria-label="Close navigation menu"
         onClick={onClose}
-        className="absolute inset-0 bg-black/55 backdrop-blur-xs cursor-pointer"
+        className="absolute inset-0 bg-black/60 cursor-pointer"
       />
 
-      {/* Slide-out panel */}
       <aside
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`relative h-full w-[min(84vw,300px)] flex flex-col justify-between border-r pt-safe pb-safe transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
-          open ? 'translate-x-0' : '-translate-x-full'
-        }`}
+        className="relative h-full w-[min(86vw,300px)] flex flex-col justify-between border-r pt-safe pb-safe"
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'var(--border-strong)',
+          borderRadius: 0,
         }}
       >
         <div className="flex flex-col min-h-0 flex-1">
           <div
-            className="h-16 px-4 border-b flex items-center justify-between gap-3 shrink-0"
+            className="h-14 px-4 border-b flex items-center justify-between gap-3 shrink-0"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
             <div className="min-w-0">
@@ -85,10 +79,13 @@ export const ResponsiveDrawer: React.FC<ResponsiveDrawerProps> = ({
               type="button"
               onClick={onClose}
               aria-label="Close menu"
-              className="h-11 w-11 -mr-1.5 rounded-lg inline-flex items-center justify-center shrink-0 cursor-pointer"
-              style={{ color: 'var(--text-secondary)' }}
+              className="h-9 w-9 -mr-1 vr-control inline-flex items-center justify-center shrink-0 cursor-pointer border"
+              style={{
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-secondary)',
+              }}
             >
-              <X className="w-5 h-5" />
+              <X className="w-4 h-4" />
             </button>
           </div>
 

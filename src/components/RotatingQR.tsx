@@ -30,8 +30,8 @@ export const RotatingQR: React.FC<RotatingQRProps> = ({
   return (
     <div className="flex flex-col items-center w-full">
       {/* Fluid square frame scales cleanly from 320px phones to wide lecture displays */}
-      <div className="relative flex items-center justify-center w-full max-w-[268px] sm:max-w-[312px] aspect-square mx-auto">
-        {/* Precision SVG countdown ring */}
+      <div className="relative flex items-center justify-center w-full max-w-[260px] sm:max-w-[300px] aspect-square mx-auto">
+        {/* Single ongoing motion moment: foil-gold countdown ring */}
         <svg
           className="absolute inset-0 w-full h-full -rotate-90"
           viewBox="0 0 324 324"
@@ -43,28 +43,26 @@ export const RotatingQR: React.FC<RotatingQRProps> = ({
             r={ringRadius}
             fill="none"
             stroke="var(--border-subtle)"
-            strokeWidth="4"
+            strokeWidth="3"
           />
           <circle
             cx="162"
             cy="162"
             r={ringRadius}
             fill="none"
-            stroke={urgent ? 'var(--status-warn)' : 'var(--accent)'}
+            stroke={urgent ? 'var(--flag-amber)' : 'var(--foil-gold)'}
             strokeWidth="5"
-            strokeLinecap="round"
+            strokeLinecap="butt"
             strokeDasharray={circumference}
             strokeDashoffset={dashOffset}
-            style={{
-              transition: 'stroke-dashoffset 850ms linear, stroke 200ms ease',
-            }}
+            className="qr-ring-progress"
           />
         </svg>
 
-        {/* Crisp white quiet-zone plate so projected QR scans reliably in both dark & light themes */}
+        {/* Flat square quiet-zone plate with hairline border */}
         <div
-          className="relative w-[70%] aspect-square rounded-2xl bg-white p-3.5 sm:p-4 border shadow-sm flex items-center justify-center"
-          style={{ borderColor: 'var(--border-strong)' }}
+          className="relative w-[70%] aspect-square bg-white p-3.5 sm:p-4 border flex items-center justify-center"
+          style={{ borderColor: 'var(--border-strong)', borderRadius: 0 }}
         >
           {token ? (
             <QRCodeSVG
@@ -72,24 +70,22 @@ export const RotatingQR: React.FC<RotatingQRProps> = ({
               size={220}
               level="M"
               bgColor="#FFFFFF"
-              fgColor="#111317"
+              fgColor="#15181D"
               includeMargin={false}
               style={{ width: '100%', height: '100%' }}
             />
           ) : (
-            <div className="flex items-center justify-center text-xs sm:text-sm text-zinc-500 text-center">
+            <div className="flex items-center justify-center text-xs sm:text-sm text-[#525B66] text-center">
               No active session
             </div>
           )}
         </div>
       </div>
 
-      {/* Unboxed quiet countdown metadata */}
-      <div className="mt-4 sm:mt-5 flex flex-col items-center gap-1.5 text-center px-2">
+      {/* Tabular literal data beneath QR plate (no middle dots) */}
+      <div className="mt-4 flex flex-col items-center gap-1.5 text-center px-2">
         <div className="flex items-center gap-2 text-sm">
-          <span style={{ color: 'var(--text-secondary)' }}>
-            Code refreshes in
-          </span>
+          <span style={{ color: 'var(--text-secondary)' }}>Code expires in</span>
           <span
             className="font-mono-tabular font-semibold text-base"
             style={{
@@ -100,24 +96,13 @@ export const RotatingQR: React.FC<RotatingQRProps> = ({
           </span>
         </div>
         <div
-          className="font-mono-tabular text-[11px] sm:text-xs flex flex-wrap items-center justify-center gap-x-2 gap-y-1"
+          className="font-mono-tabular text-[11px] sm:text-xs flex flex-wrap items-center justify-center gap-x-3 gap-y-1"
           style={{ color: 'var(--text-muted)' }}
         >
           <span>{token?.id ?? '—'}</span>
-          <span aria-hidden="true">·</span>
           <span>{token?.signature ?? 'awaiting'}</span>
-          {courseCode && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span>{courseCode}</span>
-            </>
-          )}
-          {room && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span>{room}</span>
-            </>
-          )}
+          {courseCode && <span>{courseCode}</span>}
+          {room && <span>{room}</span>}
         </div>
       </div>
     </div>

@@ -246,6 +246,8 @@ function serializeSession(ses: ServerSession) {
     teacherName: ses.teacherName,
     room: ses.room,
     beaconUuid: ses.beaconUuid,
+    beaconLat: ses.beaconLat,
+    beaconLng: ses.beaconLng,
     scheduledStart: ses.scheduledStart,
     scheduledEnd: ses.scheduledEnd,
     durationMinutes: ses.durationMinutes,
@@ -273,10 +275,30 @@ function serializeQR(sesId: string) {
 }
 
 // =============================================================================
-// Public Minimal Health & Auth Status
+// Public Minimal Health, Campus Summary & Auth Status
 // =============================================================================
 apiRouter.get('/health', (_req, res) => {
   res.json({ status: 'ok', service: 'veriroll-api' });
+});
+
+apiRouter.get('/campus/summary', (_req, res) => {
+  const publicSessions = store.data.sessions.map((s) => ({
+    id: s.id,
+    courseCode: s.courseCode,
+    title: s.title,
+    section: s.section,
+    room: s.room,
+    status: s.status,
+    scheduledStart: s.scheduledStart,
+    scheduledEnd: s.scheduledEnd,
+    beaconLat: s.beaconLat,
+    beaconLng: s.beaconLng,
+  }));
+  res.json({
+    campusName: 'Lagos State University',
+    shortLocation: 'Ojo, Lagos',
+    sessions: publicSessions,
+  });
 });
 
 apiRouter.get('/auth/status', (_req, res) => {

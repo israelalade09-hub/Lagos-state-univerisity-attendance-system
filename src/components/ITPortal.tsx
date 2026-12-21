@@ -33,6 +33,9 @@ import { AuditCategory, FraudFlagType, FraudSeverity } from '../types/attendance
 import { PasswordInput } from './PasswordInput';
 import { ResponsiveDrawer } from './ResponsiveDrawer';
 import { TopBar } from './TopBar';
+import { StatusStamp } from './StatusStamp';
+import type { StampTone } from './StatusStamp';
+import { CampusLocationMap, CampusVenueMarker } from './CampusLocationMap';
 
 type ITView =
   | 'fraud'
@@ -45,11 +48,30 @@ type ITView =
 
 function formatStamp(iso: string): string {
   const d = new Date(iso);
-  return `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} · ${d.toLocaleTimeString([], {
+  return `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${d.toLocaleTimeString([], {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
   })}`;
+}
+
+function roleLabel(role: AllAccountSummary['role']): string {
+  if (role === 'it') return 'IT';
+  if (role === 'teacher') return 'Faculty';
+  return 'Student';
+}
+
+function fraudResolutionStamp(resolution: string): { tone: StampTone; label: string } {
+  switch (resolution) {
+    case 'resolved':
+      return { tone: 'verified', label: 'Resolved' };
+    case 'dismissed':
+      return { tone: 'neutral', label: 'Dismissed' };
+    case 'escalated':
+      return { tone: 'alert', label: 'Escalated' };
+    default:
+      return { tone: 'amber', label: 'Pending' };
+  }
 }
 
 export const ITPortal: React.FC = () => {
@@ -94,7 +116,7 @@ export const ITPortal: React.FC = () => {
   const [impersonateError, setImpersonateError] = useState('');
   const [importOpen, setImportOpen] = useState(false);
   const [csvText, setCsvText] = useState(
-    'Clara Jensen,STU-21004,clara.jensen@university.edu,Computer Science\nOwen Park,STU-21019,owen.park@university.edu,Data Science'
+    'Clara Jensen,STU-21004,clara.jensen@lasu.edu.ng,Computer Science\nOwen Park,STU-21019,owen.park@lasu.edu.ng,Data Science'
   );
 
   // Student review & permanent delete modal
@@ -111,7 +133,9 @@ export const ITPortal: React.FC = () => {
   const [mongoReconnecting, setMongoReconnecting] = useState(false);
   const [accountsError, setAccountsError] = useState('');
   const [accountSearch, setAccountSearch] = useState('');
-  const [accountRoleFilter, setAccountRoleFilter] = useState<'all' | 'student' | 'teacher' | 'it' | 'suspended'>('all');
+  const [accountRoleFilter, setAccountRoleFilter] = useState<
+    'all' | 'student' | 'teacher' | 'it' | 'suspended'
+  >('all');
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<AllAccountSummary | null>(null);
   const [deleteTargetBusy, setDeleteTargetBusy] = useState(false);
@@ -148,6 +172,27 @@ export const ITPortal: React.FC = () => {
   const pendingRebindCount = state.rebindRequests.filter(
     (r) => r.status === 'pending'
   ).length;
+
+  const campusVenues: CampusVenueMarker[] = useMemo(
+    () =>
+      state.sessions
+        .filter(
+          (s) =>
+            (s.status === 'live' || s.status === 'scheduled') &&
+            typeof s.beaconLat === 'number' &&
+            typeof s.beaconLng === 'number'
+        )
+        .map((s) => ({
+          id: s.id,
+          courseCode: s.courseCode,
+          title: s.title,
+          room: s.room,
+          status: s.status,
+          lat: s.beaconLat as number,
+          lng: s.beaconLng as number,
+        })),
+    [state.sessions]
+  );
 
   const filteredFlags = useMemo(() => {
     const rank: Record<FraudSeverity, number> = { high: 3, medium: 2, low: 1 };
@@ -306,13 +351,13 @@ export const ITPortal: React.FC = () => {
     icon: React.FC<{ className?: string }>;
     count?: number;
   }> = [
-    { id: 'fraud', label: 'Fraud Queue', icon: ShieldAlert, count: pendingFraudCount },
-    { id: 'rebind', label: 'Re-Bind Approvals', icon: Smartphone, count: pendingRebindCount },
+    { id: 'fraud', label: 'Fraud queue', icon: ShieldAlert, count: pendingFraudCount },
+    { id: 'rebind', label: 'Re-bind approvals', icon: Smartphone, count: pendingRebindCount },
     { id: 'enrollments', label: 'Enrollments', icon: Users },
     { id: 'accounts', label: 'Accounts', icon: ShieldCheck, count: accountsDir?.total ?? allAccounts.length },
-    { id: 'audit', label: 'Audit Log', icon: ClipboardList },
-    { id: 'health', label: 'System Health', icon: Activity },
-    { id: 'settings', label: 'Policy Settings', icon: Settings2 },
+    { id: 'audit', label: 'Audit log', icon: ClipboardList },
+    { id: 'health', label: 'System health', icon: Activity },
+    { id: 'settings', label: 'Policy settings', icon: Settings2 },
   ];
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -444,7 +489,7 @@ export const ITPortal: React.FC = () => {
         return {
           ...srv,
           status: 'degraded' as const,
-          detail: 'Graceful fallback active: QR + Location Only bypass enabled',
+          detail: 'Graceful fallback active: QR and location verification bypass enabled',
         };
       }
       return srv;
@@ -454,7 +499,7 @@ export const ITPortal: React.FC = () => {
   return (
     <div className="min-h-dvh flex flex-col overflow-x-clip">
       <TopBar
-        contextLabel={`IT Console · ${auth.name} (${auth.universityId})`}
+        contextLabel={`IT Console — ${auth.name} (${auth.universityId})`}
         onMenuClick={() => setDrawerOpen(true)}
         menuLabel="Open IT navigation"
         showMenuBelow="lg"
@@ -465,14 +510,14 @@ export const ITPortal: React.FC = () => {
           className="border-b px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
           style={{
             backgroundColor: 'var(--accent-soft)',
-            borderColor: 'var(--accent)',
+            borderColor: 'var(--foil-gold)',
             color: 'var(--text-primary)',
           }}
         >
           <div className="flex items-center gap-2 min-w-0">
             <ShieldCheck className="w-4 h-4 shrink-0" style={{ color: 'var(--accent-text)' }} />
             <span className="truncate">
-              <strong className="font-semibold">IT Support View</strong> · Viewing{' '}
+              <strong className="font-semibold">IT support view</strong> — viewing{' '}
               {auth.name} ({auth.email})
               {auth.impersonatedBy ? ` as ${auth.impersonatedBy.email}` : ''}
             </span>
@@ -481,7 +526,7 @@ export const ITPortal: React.FC = () => {
             <button
               type="button"
               onClick={() => void exitITSupportView()}
-              className="h-8 px-3 rounded-lg text-xs font-semibold border cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              className="vr-control h-8 px-3 text-xs font-semibold border cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
               style={{
                 backgroundColor: 'var(--bg-surface)',
                 borderColor: 'var(--border-strong)',
@@ -489,7 +534,7 @@ export const ITPortal: React.FC = () => {
               }}
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              Return to IT Console
+              Return to IT console
             </button>
           )}
         </div>
@@ -505,10 +550,7 @@ export const ITPortal: React.FC = () => {
           }}
         >
           <div className="space-y-6">
-            <div className="px-2 space-y-0.5">
-              <p className="text-xs font-medium" style={{ color: 'var(--accent-text)' }}>
-                Security & Registrar
-              </p>
+            <div className="px-2 space-y-1 border-b pb-4" style={{ borderColor: 'var(--border-subtle)' }}>
               <p
                 className="font-display text-sm font-bold truncate"
                 style={{ color: 'var(--text-primary)' }}
@@ -516,9 +558,12 @@ export const ITPortal: React.FC = () => {
                 {auth.name}
               </p>
               <p
-                className="font-mono-tabular text-[11px]"
+                className="font-mono-tabular text-xs"
                 style={{ color: 'var(--text-muted)' }}
               >
+                {auth.universityId}
+              </p>
+              <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
                 MFA-verified session
               </p>
             </div>
@@ -532,10 +577,11 @@ export const ITPortal: React.FC = () => {
                     key={item.id}
                     type="button"
                     onClick={() => setView(item.id)}
-                    className="w-full h-10 px-3 rounded-lg flex items-center justify-between gap-2 text-sm font-medium transition-colors cursor-pointer whitespace-nowrap"
+                    className="vr-control w-full h-10 px-3 flex items-center justify-between gap-2 text-sm font-medium transition-colors cursor-pointer whitespace-nowrap border"
                     style={{
-                      backgroundColor: active ? 'var(--accent-soft)' : 'transparent',
-                      color: active ? 'var(--accent-text)' : 'var(--text-secondary)',
+                      backgroundColor: active ? 'var(--bg-surface-alt)' : 'transparent',
+                      borderColor: active ? 'var(--border-strong)' : 'transparent',
+                      color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
                     }}
                   >
                     <span className="flex items-center gap-2.5 min-w-0">
@@ -557,18 +603,14 @@ export const ITPortal: React.FC = () => {
           </div>
 
           <div
-            className="pt-4 border-t text-xs space-y-1"
+            className="pt-4 border-t text-xs space-y-1 font-mono-tabular"
             style={{
               borderColor: 'var(--border-subtle)',
               color: 'var(--text-muted)',
             }}
           >
-            <p className="font-mono-tabular">
-              Audit entries: {state.auditLog.length}
-            </p>
-            <p className="font-mono-tabular">
-              QR TTL: {state.policySettings.qrRotationSeconds}s
-            </p>
+            <p>Audit entries: {state.auditLog.length}</p>
+            <p>QR TTL: {state.policySettings.qrRotationSeconds}s</p>
           </div>
         </aside>
 
@@ -577,7 +619,7 @@ export const ITPortal: React.FC = () => {
           open={drawerOpen}
           onClose={() => setDrawerOpen(false)}
           title={auth.name}
-          subtitle="IT · MFA-verified session"
+          subtitle="IT — MFA-verified session"
           footer={
             <div className="text-xs space-y-1 font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
               <p>Audit entries: {state.auditLog.length}</p>
@@ -596,10 +638,11 @@ export const ITPortal: React.FC = () => {
                   setView(item.id);
                   setDrawerOpen(false);
                 }}
-                className="w-full min-h-[44px] px-3.5 rounded-lg flex items-center justify-between gap-2 text-sm font-medium transition-colors cursor-pointer"
+                className="vr-control w-full min-h-[44px] px-3.5 flex items-center justify-between gap-2 text-sm font-medium transition-colors cursor-pointer border"
                 style={{
-                  backgroundColor: active ? 'var(--accent-soft)' : 'transparent',
-                  color: active ? 'var(--accent-text)' : 'var(--text-secondary)',
+                  backgroundColor: active ? 'var(--bg-surface-alt)' : 'transparent',
+                  borderColor: active ? 'var(--border-strong)' : 'transparent',
+                  color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
                 }}
               >
                 <span className="flex items-center gap-3 min-w-0">
@@ -633,15 +676,14 @@ export const ITPortal: React.FC = () => {
                     Fraud review queue
                   </h1>
                   <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                    University-wide flagged events from device mismatches, failed
-                    re-verifications, and low biometric match scores.
+                    University-wide flagged events from device mismatches, failed re-verifications, and low biometric match scores.
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2.5">
                   <select
                     value={flagTypeFilter}
                     onChange={(e) => setFlagTypeFilter(e.target.value as 'all' | FraudFlagType)}
-                    className="h-9 px-3 rounded-lg text-xs border"
+                    className="vr-control h-9 px-3 text-xs border"
                     style={{
                       backgroundColor: 'var(--bg-surface)',
                       borderColor: 'var(--border-subtle)',
@@ -657,7 +699,7 @@ export const ITPortal: React.FC = () => {
                   <select
                     value={severityFilter}
                     onChange={(e) => setSeverityFilter(e.target.value as 'all' | FraudSeverity)}
-                    className="h-9 px-3 rounded-lg text-xs border"
+                    className="vr-control h-9 px-3 text-xs border"
                     style={{
                       backgroundColor: 'var(--bg-surface)',
                       borderColor: 'var(--border-subtle)',
@@ -674,7 +716,7 @@ export const ITPortal: React.FC = () => {
                     onClick={() =>
                       setFlagSort((s) => (s === 'newest' ? 'severity' : 'newest'))
                     }
-                    className="h-9 px-3 rounded-lg text-xs font-medium border cursor-pointer whitespace-nowrap"
+                    className="vr-control h-9 px-3 text-xs font-medium border cursor-pointer whitespace-nowrap"
                     style={{
                       backgroundColor: 'var(--bg-surface)',
                       borderColor: 'var(--border-subtle)',
@@ -686,150 +728,131 @@ export const ITPortal: React.FC = () => {
                 </div>
               </div>
 
-              <div className="vr-surface rounded-2xl divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+              <div className="vr-surface divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
                 {filteredFlags.length === 0 ? (
-                  <div className="p-8 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
+                  <div className="p-8 text-sm" style={{ color: 'var(--text-muted)' }}>
                     No flagged events match the active filters.
                   </div>
                 ) : (
-                  filteredFlags.map((flag) => (
-                    <div
-                      key={flag.id}
-                      className="p-5 space-y-3"
-                      style={{ borderColor: 'var(--border-subtle)' }}
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div className="space-y-1">
-                          <div className="flex flex-wrap items-center gap-2 text-xs font-mono-tabular">
-                            <span
-                              className="font-semibold"
-                              style={{
-                                color:
-                                  flag.severity === 'high'
-                                    ? 'var(--status-err)'
-                                    : 'var(--status-warn)',
-                              }}
+                  filteredFlags.map((flag) => {
+                    const stamp = fraudResolutionStamp(flag.resolution);
+                    return (
+                      <div
+                        key={flag.id}
+                        className="p-5 space-y-3"
+                        style={{ borderColor: 'var(--border-subtle)' }}
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-3 text-xs font-mono-tabular">
+                              <StatusStamp
+                                tone={flag.severity === 'high' ? 'alert' : 'amber'}
+                                label={`${flag.severity} ${flag.flagType.replace('_', ' ')}`}
+                              />
+                              <span style={{ color: 'var(--text-muted)' }}>
+                                {flag.courseCode}
+                              </span>
+                              <span style={{ color: 'var(--text-muted)' }}>
+                                {formatStamp(flag.createdAt)}
+                              </span>
+                            </div>
+                            <h3
+                              className="font-display text-base font-semibold"
+                              style={{ color: 'var(--text-primary)' }}
                             >
-                              {flag.severity} · {flag.flagType.replace('_', ' ')}
-                            </span>
-                            <span style={{ color: 'var(--text-muted)' }}>·</span>
-                            <span style={{ color: 'var(--text-muted)' }}>
-                              {flag.courseCode}
-                            </span>
-                            <span style={{ color: 'var(--text-muted)' }}>·</span>
-                            <span style={{ color: 'var(--text-muted)' }}>
-                              {formatStamp(flag.createdAt)}
-                            </span>
+                              {flag.studentName}
+                            </h3>
+                            <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+                              {flag.details}
+                            </p>
                           </div>
-                          <h3
-                            className="font-display text-base font-semibold"
-                            style={{ color: 'var(--text-primary)' }}
-                          >
-                            {flag.studentName}
-                          </h3>
-                          <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                            {flag.details}
-                          </p>
+
+                          <StatusStamp tone={stamp.tone} label={stamp.label} framed />
                         </div>
 
-                        <span
-                          className="text-xs font-semibold font-mono-tabular"
-                          style={{
-                            color:
-                              flag.resolution === 'resolved' ||
-                              flag.resolution === 'dismissed'
-                                ? 'var(--status-ok)'
-                                : flag.resolution === 'escalated'
-                                ? 'var(--status-err)'
-                                : 'var(--status-warn)',
-                          }}
-                        >
-                          {flag.resolution}
-                        </span>
-                      </div>
-
-                      {(flag.resolution === 'pending' ||
-                        flag.resolution === 'escalated') && (
-                        <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
-                          <input
-                            type="text"
-                            value={fraudNote[flag.id] ?? ''}
-                            onChange={(e) =>
-                              setFraudNote((prev) => ({
-                                ...prev,
-                                [flag.id]: e.target.value,
-                              }))
-                            }
-                            placeholder="Audit note (e.g., ID verified in person)..."
-                            className="flex-1 h-9 px-3 rounded-lg text-xs border"
-                            style={{
-                              backgroundColor: 'var(--bg-surface-alt)',
-                              borderColor: 'var(--border-subtle)',
-                              color: 'var(--text-primary)',
-                            }}
-                          />
-                          <div className="flex gap-2 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                resolveFraudFlag(
-                                  flag.id,
-                                  'resolved',
-                                  fraudNote[flag.id] || 'Verified by IT'
-                                )
+                        {(flag.resolution === 'pending' ||
+                          flag.resolution === 'escalated') && (
+                          <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                            <input
+                              type="text"
+                              value={fraudNote[flag.id] ?? ''}
+                              onChange={(e) =>
+                                setFraudNote((prev) => ({
+                                  ...prev,
+                                  [flag.id]: e.target.value,
+                                }))
                               }
-                              className="vr-btn-primary h-9 px-3.5 rounded-lg text-xs cursor-pointer whitespace-nowrap"
-                            >
-                              Resolve
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                resolveFraudFlag(
-                                  flag.id,
-                                  'dismissed',
-                                  fraudNote[flag.id] || 'False positive'
-                                )
-                              }
-                              className="h-9 px-3 rounded-lg text-xs font-medium border cursor-pointer whitespace-nowrap"
+                              placeholder="Audit note (for example, ID verified in person)..."
+                              className="vr-control flex-1 h-9 px-3 text-xs border"
                               style={{
-                                borderColor: 'var(--border-strong)',
+                                backgroundColor: 'var(--bg-surface-alt)',
+                                borderColor: 'var(--border-subtle)',
                                 color: 'var(--text-primary)',
                               }}
-                            >
-                              Dismiss
-                            </button>
-                            {flag.resolution !== 'escalated' && (
+                            />
+                            <div className="flex gap-2 shrink-0">
                               <button
                                 type="button"
                                 onClick={() =>
                                   resolveFraudFlag(
                                     flag.id,
-                                    'escalated',
-                                    fraudNote[flag.id] || 'Escalated for dean review'
+                                    'resolved',
+                                    fraudNote[flag.id] || 'Verified by IT'
                                   )
                                 }
-                                className="h-9 px-3 rounded-lg text-xs font-medium border cursor-pointer whitespace-nowrap"
+                                className="vr-btn-primary h-9 px-3.5 text-xs cursor-pointer whitespace-nowrap"
+                              >
+                                Resolve
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  resolveFraudFlag(
+                                    flag.id,
+                                    'dismissed',
+                                    fraudNote[flag.id] || 'False positive'
+                                  )
+                                }
+                                className="vr-control h-9 px-3 text-xs font-medium border cursor-pointer whitespace-nowrap"
                                 style={{
-                                  borderColor: 'var(--status-err)',
-                                  color: 'var(--status-err)',
+                                  borderColor: 'var(--border-strong)',
+                                  color: 'var(--text-primary)',
                                 }}
                               >
-                                Escalate
+                                Dismiss
                               </button>
-                            )}
+                              {flag.resolution !== 'escalated' && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    resolveFraudFlag(
+                                      flag.id,
+                                      'escalated',
+                                      fraudNote[flag.id] || 'Escalated for dean review'
+                                    )
+                                  }
+                                  className="vr-control h-9 px-3 text-xs font-medium border cursor-pointer whitespace-nowrap"
+                                  style={{
+                                    borderColor: 'var(--status-err-border)',
+                                    color: 'var(--status-err)',
+                                  }}
+                                >
+                                  Escalate
+                                </button>
+                              )}
+                            </div>
                           </div>
-                        </div>
-                      )}
+                        )}
 
-                      {flag.reviewedBy && (
-                        <p className="text-xs font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
-                          Reviewed by {flag.reviewedBy}
-                          {flag.resolutionNote ? ` · ${flag.resolutionNote}` : ''}
-                        </p>
-                      )}
-                    </div>
-                  ))
+                        {flag.reviewedBy && (
+                          <p className="text-xs font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
+                            Reviewed by {flag.reviewedBy}
+                            {flag.resolutionNote ? ` — ${flag.resolutionNote}` : ''}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })
                 )}
               </div>
             </div>
@@ -846,12 +869,11 @@ export const ITPortal: React.FC = () => {
                   Device re-bind approvals
                 </h1>
                 <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                  Escalated transfer requests where automated face matching failed
-                  twice and manual ID verification is required.
+                  Escalated transfer requests where automated face matching failed twice and manual ID verification is required.
                 </p>
               </div>
 
-              <div className="vr-surface rounded-2xl divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+              <div className="vr-surface divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
                 {state.rebindRequests.map((req) => (
                   <div
                     key={req.id}
@@ -859,15 +881,14 @@ export const ITPortal: React.FC = () => {
                     style={{ borderColor: 'var(--border-subtle)' }}
                   >
                     <div className="space-y-2 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2 text-xs font-mono-tabular">
-                        <span style={{ color: 'var(--text-muted)' }}>
+                      <div className="flex flex-wrap items-center gap-3 text-xs font-mono-tabular">
+                        <span style={{ color: 'var(--text-primary)' }}>
                           {req.universityId}
                         </span>
-                        <span style={{ color: 'var(--text-muted)' }}>·</span>
                         <span style={{ color: 'var(--text-muted)' }}>
                           {req.verificationMethod === 'admin_manual'
                             ? `Manual ID review (${req.failedFaceAttempts} failed matches)`
-                            : 'Self-service Face + OTP'}
+                            : 'Self-service face with OTP'}
                         </span>
                       </div>
                       <h3
@@ -877,13 +898,13 @@ export const ITPortal: React.FC = () => {
                         {req.studentName}
                       </h3>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs font-mono-tabular">
-                        <div className="vr-surface-alt rounded-lg p-2.5">
+                        <div className="vr-surface-alt p-2.5">
                           <span style={{ color: 'var(--text-muted)' }}>Old: </span>
                           <span style={{ color: 'var(--text-secondary)' }}>
                             {req.oldDeviceLabel} ({req.oldDeviceFingerprint})
                           </span>
                         </div>
-                        <div className="vr-surface-alt rounded-lg p-2.5">
+                        <div className="vr-surface-alt p-2.5">
                           <span style={{ color: 'var(--text-muted)' }}>New: </span>
                           <span style={{ color: 'var(--text-primary)' }}>
                             {req.newDeviceLabel} ({req.newDeviceFingerprint})
@@ -898,16 +919,16 @@ export const ITPortal: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => decideRebindRequest(req.id, 'approved')}
-                            className="vr-btn-primary h-9 px-4 rounded-lg text-xs cursor-pointer whitespace-nowrap"
+                            className="vr-btn-primary h-9 px-4 text-xs cursor-pointer whitespace-nowrap"
                           >
                             Approve transfer
                           </button>
                           <button
                             type="button"
                             onClick={() => decideRebindRequest(req.id, 'rejected')}
-                            className="h-9 px-3.5 rounded-lg text-xs font-semibold border cursor-pointer whitespace-nowrap"
+                            className="vr-control h-9 px-3.5 text-xs font-semibold border cursor-pointer whitespace-nowrap"
                             style={{
-                              borderColor: 'var(--status-err)',
+                              borderColor: 'var(--status-err-border)',
                               color: 'var(--status-err)',
                             }}
                           >
@@ -915,17 +936,11 @@ export const ITPortal: React.FC = () => {
                           </button>
                         </>
                       ) : (
-                        <span
-                          className="text-xs font-mono-tabular font-semibold"
-                          style={{
-                            color:
-                              req.status === 'approved'
-                                ? 'var(--status-ok)'
-                                : 'var(--status-err)',
-                          }}
-                        >
-                          {req.status}
-                        </span>
+                        <StatusStamp
+                          tone={req.status === 'approved' ? 'verified' : 'alert'}
+                          label={req.status === 'approved' ? 'Approved' : 'Rejected'}
+                          framed
+                        />
                       )}
                     </div>
                   </div>
@@ -946,15 +961,14 @@ export const ITPortal: React.FC = () => {
                     Enrollment management
                   </h1>
                   <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                    Review student credentials, open a student dashboard by email,
-                    reset biometric vectors, or permanently remove an account.
+                    Review student credentials, open a student dashboard by email, reset biometric vectors, or permanently remove an account.
                   </p>
                 </div>
 
                 <button
                   type="button"
                   onClick={() => setImportOpen(true)}
-                  className="vr-btn-primary h-10 px-4 rounded-xl text-xs cursor-pointer inline-flex items-center gap-2 whitespace-nowrap"
+                  className="vr-btn-primary h-10 px-4 text-xs cursor-pointer inline-flex items-center gap-2 whitespace-nowrap"
                 >
                   <Upload className="w-4 h-4" />
                   Bulk import CSV
@@ -964,7 +978,7 @@ export const ITPortal: React.FC = () => {
               {/* Access Student Dashboard by Email */}
               <form
                 onSubmit={handleOpenDashboardByEmail}
-                className="vr-surface rounded-2xl p-4 sm:p-5 space-y-3"
+                className="vr-surface p-4 sm:p-5 space-y-3"
               >
                 <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
                   <div className="space-y-1 flex-1 min-w-0">
@@ -988,8 +1002,8 @@ export const ITPortal: React.FC = () => {
                         setImpersonateEmail(e.target.value);
                         if (impersonateError) setImpersonateError('');
                       }}
-                      placeholder="student@university.edu or matric #"
-                      className="flex-1 h-10 px-3.5 rounded-xl text-sm border"
+                      placeholder="student@lasu.edu.ng or matric number"
+                      className="vr-control flex-1 h-10 px-3.5 text-sm border"
                       style={{
                         backgroundColor: 'var(--bg-surface-alt)',
                         borderColor: 'var(--border-subtle)',
@@ -999,11 +1013,11 @@ export const ITPortal: React.FC = () => {
                     <button
                       type="submit"
                       disabled={impersonateBusy}
-                      className="h-10 px-4 rounded-xl text-xs font-semibold border cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-60"
+                      className="vr-control h-10 px-4 text-xs font-semibold border cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-60"
                       style={{
-                        backgroundColor: 'var(--accent-soft)',
-                        borderColor: 'var(--accent)',
-                        color: 'var(--accent-text)',
+                        backgroundColor: 'var(--bg-surface-alt)',
+                        borderColor: 'var(--border-strong)',
+                        color: 'var(--text-primary)',
                       }}
                     >
                       <LogIn className="w-3.5 h-3.5" />
@@ -1029,7 +1043,7 @@ export const ITPortal: React.FC = () => {
                   value={enrollSearch}
                   onChange={(e) => setEnrollSearch(e.target.value)}
                   placeholder="Search by name, matric #, email, phone, dept, or level..."
-                  className="w-full h-10 pl-9 pr-3 rounded-xl text-sm border"
+                  className="vr-control w-full h-10 pl-9 pr-3 text-sm border"
                   style={{
                     backgroundColor: 'var(--bg-surface)',
                     borderColor: 'var(--border-subtle)',
@@ -1038,39 +1052,42 @@ export const ITPortal: React.FC = () => {
                 />
               </div>
 
-              {/* Phone Stacked Enrollment Cards (<md) */}
-              <div className="md:hidden space-y-3">
+              {/* Phone Ledger (<md) */}
+              <div className="md:hidden vr-surface divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
                 {students.map((stu) => (
-                  <article key={stu.id} className="vr-surface rounded-2xl p-4 space-y-3">
+                  <article key={stu.id} className="p-4 space-y-3" style={{ borderColor: 'var(--border-subtle)' }}>
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0 space-y-0.5">
                         <h3 className="font-display text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
                           {stu.name}
                         </h3>
                         <p className="font-mono-tabular text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
-                          {stu.matricNumber ?? stu.universityId} · {stu.department}
-                          {stu.level ? ` · ${stu.level}` : ''}
+                          {stu.matricNumber ?? stu.universityId} — {stu.department}
+                          {stu.level ? `, ${stu.level}` : ''}
                         </p>
                         {stu.phone && (
                           <p className="font-mono-tabular text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
                             {stu.phone}
-                            {stu.verifiedVia ? ` · verified (${stu.verifiedVia})` : ''}
+                            {stu.verifiedVia ? `, verified via ${stu.verifiedVia}` : ''}
                           </p>
                         )}
                       </div>
-                      <span
-                        className="text-xs font-mono-tabular font-semibold shrink-0"
-                        style={{
-                          color:
-                            stu.embeddingStatus === 'active'
-                              ? 'var(--status-ok)'
-                              : stu.embeddingStatus === 'deleted'
-                              ? 'var(--status-err)'
-                              : 'var(--status-warn)',
-                        }}
-                      >
-                        {stu.embeddingStatus}
-                      </span>
+                      <StatusStamp
+                        tone={
+                          stu.embeddingStatus === 'active'
+                            ? 'verified'
+                            : stu.embeddingStatus === 'deleted'
+                            ? 'alert'
+                            : 'amber'
+                        }
+                        label={
+                          stu.embeddingStatus === 'active'
+                            ? 'Active'
+                            : stu.embeddingStatus === 'deleted'
+                            ? 'Purged'
+                            : 'Pending'
+                        }
+                      />
                     </div>
 
                     <div
@@ -1095,11 +1112,11 @@ export const ITPortal: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => void openStudentReview(stu.id)}
-                        className="flex-1 min-h-[40px] px-3 rounded-lg text-xs font-semibold border cursor-pointer inline-flex items-center justify-center gap-1.5"
+                        className="vr-control flex-1 min-h-[40px] px-3 text-xs font-semibold border cursor-pointer inline-flex items-center justify-center gap-1.5"
                         style={{
-                          backgroundColor: 'var(--accent-soft)',
-                          borderColor: 'var(--accent)',
-                          color: 'var(--accent-text)',
+                          backgroundColor: 'var(--bg-surface-alt)',
+                          borderColor: 'var(--border-strong)',
+                          color: 'var(--text-primary)',
                         }}
                       >
                         <Eye className="w-3.5 h-3.5" />
@@ -1108,7 +1125,7 @@ export const ITPortal: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => resetEnrollment(stu.id)}
-                        className="flex-1 min-h-[40px] px-3 rounded-lg text-xs font-medium border cursor-pointer inline-flex items-center justify-center gap-1.5"
+                        className="vr-control flex-1 min-h-[40px] px-3 text-xs font-medium border cursor-pointer inline-flex items-center justify-center gap-1.5"
                         style={{
                           borderColor: 'var(--border-strong)',
                           color: 'var(--text-primary)',
@@ -1121,9 +1138,9 @@ export const ITPortal: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => requestDataDeletion(stu.id)}
-                          className="flex-1 min-h-[40px] px-3 rounded-lg text-xs font-medium border cursor-pointer inline-flex items-center justify-center gap-1.5"
+                          className="vr-control flex-1 min-h-[40px] px-3 text-xs font-medium border cursor-pointer inline-flex items-center justify-center gap-1.5"
                           style={{
-                            borderColor: 'var(--status-err)',
+                            borderColor: 'var(--status-err-border)',
                             color: 'var(--status-err)',
                           }}
                         >
@@ -1137,7 +1154,7 @@ export const ITPortal: React.FC = () => {
               </div>
 
               {/* Tablet & Desktop Table (md+) */}
-              <div className="hidden md:block vr-surface rounded-2xl overflow-x-auto">
+              <div className="hidden md:block vr-surface overflow-x-auto">
                 <table className="w-full text-sm border-collapse min-w-[680px]">
                   <thead>
                     <tr
@@ -1162,28 +1179,33 @@ export const ITPortal: React.FC = () => {
                             {stu.name}
                           </div>
                           <div className="font-mono-tabular text-xs" style={{ color: 'var(--text-muted)' }}>
-                            {stu.matricNumber ?? stu.universityId} · {stu.department}
-                            {stu.level ? ` · ${stu.level}` : ''}
+                            {stu.matricNumber ?? stu.universityId} — {stu.department}
+                            {stu.level ? `, ${stu.level}` : ''}
                           </div>
                           {(stu.phone || stu.verifiedVia) && (
                             <div className="font-mono-tabular text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
                               {stu.phone ?? stu.email}
-                              {stu.verifiedVia ? ` · OTP verified (${stu.verifiedVia})` : ''}
+                              {stu.verifiedVia ? `, OTP verified (${stu.verifiedVia})` : ''}
                             </div>
                           )}
                         </td>
-                        <td
-                          className="px-5 py-3.5 text-xs font-mono-tabular font-semibold"
-                          style={{
-                            color:
+                        <td className="px-5 py-3.5">
+                          <StatusStamp
+                            tone={
                               stu.embeddingStatus === 'active'
-                                ? 'var(--status-ok)'
+                                ? 'verified'
                                 : stu.embeddingStatus === 'deleted'
-                                ? 'var(--status-err)'
-                                : 'var(--status-warn)',
-                          }}
-                        >
-                          {stu.embeddingStatus}
+                                ? 'alert'
+                                : 'amber'
+                            }
+                            label={
+                              stu.embeddingStatus === 'active'
+                                ? 'Active'
+                                : stu.embeddingStatus === 'deleted'
+                                ? 'Purged'
+                                : 'Pending'
+                            }
+                          />
                         </td>
                         <td className="px-5 py-3.5 font-mono-tabular text-xs" style={{ color: 'var(--text-secondary)' }}>
                           {stu.consentRecordId ?? '—'}
@@ -1195,11 +1217,11 @@ export const ITPortal: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => void openStudentReview(stu.id)}
-                            className="h-8 px-2.5 rounded-lg text-xs font-semibold border cursor-pointer inline-flex items-center gap-1"
+                            className="vr-control h-8 px-2.5 text-xs font-semibold border cursor-pointer inline-flex items-center gap-1"
                             style={{
-                              backgroundColor: 'var(--accent-soft)',
-                              borderColor: 'var(--accent)',
-                              color: 'var(--accent-text)',
+                              backgroundColor: 'var(--bg-surface-alt)',
+                              borderColor: 'var(--border-strong)',
+                              color: 'var(--text-primary)',
                             }}
                           >
                             <Eye className="w-3 h-3" />
@@ -1208,7 +1230,7 @@ export const ITPortal: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => resetEnrollment(stu.id)}
-                            className="h-8 px-2.5 rounded-lg text-xs font-medium border cursor-pointer inline-flex items-center gap-1"
+                            className="vr-control h-8 px-2.5 text-xs font-medium border cursor-pointer inline-flex items-center gap-1"
                             style={{
                               borderColor: 'var(--border-strong)',
                               color: 'var(--text-primary)',
@@ -1221,9 +1243,9 @@ export const ITPortal: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => requestDataDeletion(stu.id)}
-                              className="h-8 px-2.5 rounded-lg text-xs font-medium border cursor-pointer inline-flex items-center gap-1"
+                              className="vr-control h-8 px-2.5 text-xs font-medium border cursor-pointer inline-flex items-center gap-1"
                               style={{
-                                borderColor: 'var(--status-err)',
+                                borderColor: 'var(--status-err-border)',
                                 color: 'var(--status-err)',
                               }}
                             >
@@ -1252,8 +1274,7 @@ export const ITPortal: React.FC = () => {
                     Immutable audit log
                   </h1>
                   <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                    Append-only timestamped ledger covering logins, check-ins,
-                    overrides, cancellations, re-binds, and policy changes.
+                    Append-only timestamped ledger covering logins, check-ins, overrides, cancellations, re-binds, and policy changes.
                   </p>
                 </div>
 
@@ -1261,7 +1282,7 @@ export const ITPortal: React.FC = () => {
                   <select
                     value={auditCategory}
                     onChange={(e) => setAuditCategory(e.target.value as 'all' | AuditCategory)}
-                    className="h-9 px-3 rounded-lg text-xs border"
+                    className="vr-control h-9 px-3 text-xs border"
                     style={{
                       backgroundColor: 'var(--bg-surface)',
                       borderColor: 'var(--border-subtle)',
@@ -1288,7 +1309,7 @@ export const ITPortal: React.FC = () => {
                       value={auditSearch}
                       onChange={(e) => setAuditSearch(e.target.value)}
                       placeholder="Filter actor or event..."
-                      className="w-full h-9 pl-8 pr-3 rounded-lg text-xs border"
+                      className="vr-control w-full h-9 pl-8 pr-3 text-xs border"
                       style={{
                         backgroundColor: 'var(--bg-surface)',
                         borderColor: 'var(--border-subtle)',
@@ -1301,11 +1322,11 @@ export const ITPortal: React.FC = () => {
 
               {/* SHA-256 Hash-Chain Integrity Bar */}
               <div
-                className="vr-surface rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border"
+                className="vr-surface p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border"
                 style={{
                   borderColor:
                     chainStatus && !chainStatus.valid
-                      ? 'var(--status-err)'
+                      ? 'var(--status-err-border)'
                       : 'var(--border-subtle)',
                 }}
               >
@@ -1331,7 +1352,7 @@ export const ITPortal: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void verifyAuditChain()}
-                  className="h-9 px-3.5 rounded-lg text-xs font-semibold border cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+                  className="vr-control h-9 px-3.5 text-xs font-semibold border cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
                   style={{
                     backgroundColor: 'var(--bg-surface-alt)',
                     borderColor: 'var(--border-strong)',
@@ -1339,11 +1360,11 @@ export const ITPortal: React.FC = () => {
                   }}
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
-                  Verify Hash Chain
+                  Verify hash chain
                 </button>
               </div>
 
-              <div className="vr-surface rounded-2xl divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+              <div className="vr-surface divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
                 {filteredAudit.map((entry) => (
                   <div
                     key={entry.id}
@@ -1351,22 +1372,14 @@ export const ITPortal: React.FC = () => {
                     style={{ borderColor: 'var(--border-subtle)' }}
                   >
                     <div className="space-y-0.5 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2.5">
                         <span
                           className="font-semibold text-sm font-display"
                           style={{ color: 'var(--text-primary)' }}
                         >
                           {entry.action}
                         </span>
-                        <span aria-hidden="true" style={{ color: 'var(--text-muted)' }}>
-                          ·
-                        </span>
-                        <span className="font-mono-tabular" style={{ color: 'var(--accent-text)' }}>
-                          {entry.category}
-                        </span>
-                        <span aria-hidden="true" style={{ color: 'var(--text-muted)' }}>
-                          ·
-                        </span>
+                        <StatusStamp tone="neutral" glyph="–" label={entry.category} />
                         <span style={{ color: 'var(--text-secondary)' }}>
                           {entry.actorName} ({entry.actorRole})
                         </span>
@@ -1395,56 +1408,69 @@ export const ITPortal: React.FC = () => {
                   className="font-display text-2xl sm:text-3xl font-bold tracking-tight"
                   style={{ color: 'var(--text-primary)' }}
                 >
-                  System health & resilience
+                  System health and resilience
                 </h1>
                 <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                  Monitor service reliability and activate one-click graceful
-                  degradation fallbacks during campus outages without redeploying.
+                  Monitor service reliability and activate one-click graceful degradation fallbacks during campus outages without redeploying.
                 </p>
               </div>
 
+              {/* LASU Campus Beacon Map */}
+              {campusVenues.length > 0 && (
+                <CampusLocationMap
+                  venues={campusVenues}
+                  heightClass="h-[240px]"
+                  title="Lagos State University campus beacons"
+                />
+              )}
+
               {/* Feature Flag Controls */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                <div className="vr-surface rounded-2xl p-6 flex flex-col justify-between gap-4">
-                  <div className="space-y-1.5">
+                <div
+                  className="vr-surface p-6 flex flex-col justify-between gap-4 border"
+                  style={{
+                    borderColor: state.policySettings.gracefulDegradationQrLocationOnly
+                      ? 'var(--status-warn-border)'
+                      : 'var(--border-subtle)',
+                  }}
+                >
+                  <div className="space-y-2">
                     <div className="flex items-center justify-between gap-3">
                       <h2
                         className="font-display text-base font-bold"
                         style={{ color: 'var(--text-primary)' }}
                       >
-                        QR + Location Only fallback
+                        QR and location fallback
                       </h2>
-                      <span
-                        className="text-xs font-mono-tabular font-semibold"
-                        style={{
-                          color: state.policySettings
-                            .gracefulDegradationQrLocationOnly
-                            ? 'var(--status-warn)'
-                            : 'var(--status-ok)',
-                        }}
-                      >
-                        {state.policySettings.gracefulDegradationQrLocationOnly
-                          ? 'Active'
-                          : 'Standby'}
-                      </span>
+                      <StatusStamp
+                        tone={
+                          state.policySettings.gracefulDegradationQrLocationOnly
+                            ? 'amber'
+                            : 'verified'
+                        }
+                        label={
+                          state.policySettings.gracefulDegradationQrLocationOnly
+                            ? 'Active'
+                            : 'Standby'
+                        }
+                        framed
+                      />
                     </div>
                     <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                      If face-match latency spikes, temporarily skip biometric
-                      capture so classes keep running. Check-ins are tagged as
-                      degraded verification in the audit log.
+                      If face-match latency spikes, temporarily skip biometric capture so classes keep running. Check-ins are tagged as degraded verification in the audit log.
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={toggleGracefulDegradation}
-                    className="h-10 px-4 rounded-xl text-xs font-semibold cursor-pointer border transition-colors"
+                    className={`vr-control h-10 px-4 text-xs font-semibold cursor-pointer border transition-colors ${
+                      state.policySettings.gracefulDegradationQrLocationOnly
+                        ? 'vr-btn-verify'
+                        : ''
+                    }`}
                     style={
                       state.policySettings.gracefulDegradationQrLocationOnly
-                        ? {
-                            backgroundColor: 'var(--accent)',
-                            color: 'var(--accent-ink)',
-                            borderColor: 'var(--accent)',
-                          }
+                        ? undefined
                         : {
                             backgroundColor: 'var(--bg-surface-alt)',
                             borderColor: 'var(--border-strong)',
@@ -1454,12 +1480,19 @@ export const ITPortal: React.FC = () => {
                   >
                     {state.policySettings.gracefulDegradationQrLocationOnly
                       ? 'Restore full 4-factor verification'
-                      : 'Enable QR + Location fallback'}
+                      : 'Enable QR and location fallback'}
                   </button>
                 </div>
 
-                <div className="vr-surface rounded-2xl p-6 flex flex-col justify-between gap-4">
-                  <div className="space-y-1.5">
+                <div
+                  className="vr-surface p-6 flex flex-col justify-between gap-4 border"
+                  style={{
+                    borderColor: !state.policySettings.deviceBindingEnforced
+                      ? 'var(--status-warn-border)'
+                      : 'var(--border-subtle)',
+                  }}
+                >
+                  <div className="space-y-2">
                     <div className="flex items-center justify-between gap-3">
                       <h2
                         className="font-display text-base font-bold"
@@ -1467,35 +1500,25 @@ export const ITPortal: React.FC = () => {
                       >
                         Device-binding enforcement
                       </h2>
-                      <span
-                        className="text-xs font-mono-tabular font-semibold"
-                        style={{
-                          color: state.policySettings.deviceBindingEnforced
-                            ? 'var(--status-ok)'
-                            : 'var(--status-warn)',
-                        }}
-                      >
-                        {state.policySettings.deviceBindingEnforced
-                          ? 'Enforced'
-                          : 'Paused'}
-                      </span>
+                      <StatusStamp
+                        tone={state.policySettings.deviceBindingEnforced ? 'verified' : 'amber'}
+                        label={state.policySettings.deviceBindingEnforced ? 'Enforced' : 'Paused'}
+                        framed
+                      />
                     </div>
                     <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                      Temporarily suspend strict single-device hard-locks
-                      university-wide if an OS update alters hardware identifiers.
+                      Temporarily suspend strict single-device hard-locks university-wide if an OS update alters hardware identifiers.
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={toggleDeviceBinding}
-                    className="h-10 px-4 rounded-xl text-xs font-semibold cursor-pointer border transition-colors"
+                    className={`vr-control h-10 px-4 text-xs font-semibold cursor-pointer border transition-colors ${
+                      !state.policySettings.deviceBindingEnforced ? 'vr-btn-verify' : ''
+                    }`}
                     style={
                       !state.policySettings.deviceBindingEnforced
-                        ? {
-                            backgroundColor: 'var(--accent)',
-                            color: 'var(--accent-ink)',
-                            borderColor: 'var(--accent)',
-                          }
+                        ? undefined
                         : {
                             backgroundColor: 'var(--bg-surface-alt)',
                             borderColor: 'var(--border-strong)',
@@ -1518,7 +1541,7 @@ export const ITPortal: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void refreshAdminHealth()}
-                  className="h-8 px-3 rounded-lg text-xs font-medium border cursor-pointer inline-flex items-center gap-1.5"
+                  className="vr-control h-8 px-3 text-xs font-medium border cursor-pointer inline-flex items-center gap-1.5"
                   style={{
                     borderColor: 'var(--border-subtle)',
                     color: 'var(--text-secondary)',
@@ -1528,7 +1551,7 @@ export const ITPortal: React.FC = () => {
                   Refresh metrics
                 </button>
               </div>
-              <div className="vr-surface rounded-2xl divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+              <div className="vr-surface divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
                 {serviceRows.map((srv) => (
                   <div
                     key={srv.id}
@@ -1565,17 +1588,10 @@ export const ITPortal: React.FC = () => {
                     >
                       <span>{srv.latencyMs}ms</span>
                       <span>{srv.errorRatePct.toFixed(2)}% err</span>
-                      <span
-                        className="font-semibold"
-                        style={{
-                          color:
-                            srv.status === 'nominal'
-                              ? 'var(--status-ok)'
-                              : 'var(--status-warn)',
-                        }}
-                      >
-                        {srv.status}
-                      </span>
+                      <StatusStamp
+                        tone={srv.status === 'nominal' ? 'verified' : 'amber'}
+                        label={srv.status === 'nominal' ? 'Nominal' : 'Degraded'}
+                      />
                     </div>
                   </div>
                 ))}
@@ -1583,7 +1599,7 @@ export const ITPortal: React.FC = () => {
 
               {/* Active Backend Security Safeguards */}
               {adminHealth?.safeguards && (
-                <div className="vr-surface rounded-2xl p-5 sm:p-6 space-y-4">
+                <div className="vr-surface p-5 sm:p-6 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h2 className="font-display text-base font-bold" style={{ color: 'var(--text-primary)' }}>
                       Enforced backend safeguards
@@ -1596,7 +1612,7 @@ export const ITPortal: React.FC = () => {
                     {adminHealth.safeguards.map((sg) => (
                       <div
                         key={sg.id}
-                        className="vr-surface-alt rounded-xl px-3.5 py-2.5 flex items-center gap-2.5"
+                        className="vr-surface-alt px-3.5 py-2.5 flex items-center gap-2.5"
                       >
                         <CheckCircle2
                           className="w-3.5 h-3.5 shrink-0"
@@ -1623,8 +1639,7 @@ export const ITPortal: React.FC = () => {
                     All accounts
                   </h1>
                   <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                    Manage every Student, Teacher, and IT account — view their dashboard,
-                    suspend or restore login access, or permanently remove them from the database.
+                    Manage every student, lecturer, and IT account — view their dashboard, suspend or restore login access, or permanently remove them from the database.
                   </p>
                 </div>
 
@@ -1632,7 +1647,7 @@ export const ITPortal: React.FC = () => {
                   type="button"
                   onClick={() => void loadAccountsDirectory()}
                   disabled={accountsLoading}
-                  className="h-10 px-4 rounded-xl text-xs font-semibold border cursor-pointer inline-flex items-center gap-2 whitespace-nowrap disabled:opacity-60"
+                  className="vr-control h-10 px-4 text-xs font-semibold border cursor-pointer inline-flex items-center gap-2 whitespace-nowrap disabled:opacity-60"
                   style={{
                     backgroundColor: 'var(--bg-surface)',
                     borderColor: 'var(--border-strong)',
@@ -1646,12 +1661,12 @@ export const ITPortal: React.FC = () => {
 
               {/* Active Database Source Banner */}
               <div
-                className="vr-surface rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border"
+                className="vr-surface p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border"
                 style={{
                   borderColor:
                     accountsDir?.source === 'mongodb'
-                      ? 'var(--status-ok)'
-                      : 'var(--status-warn)',
+                      ? 'var(--status-ok-border)'
+                      : 'var(--status-warn-border)',
                 }}
               >
                 <div className="flex items-start gap-3 min-w-0">
@@ -1667,7 +1682,7 @@ export const ITPortal: React.FC = () => {
                   <div className="space-y-0.5 min-w-0">
                     <div className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
                       {accountsDir?.source === 'mongodb'
-                        ? `Live MongoDB connected (${accountsDir.mongo.dbName}${accountsDir.mongo.latencyMs !== null ? ` · ${accountsDir.mongo.latencyMs}ms` : ''})`
+                        ? `Live MongoDB connected (${accountsDir.mongo.dbName}${accountsDir.mongo.latencyMs !== null ? `, ${accountsDir.mongo.latencyMs}ms` : ''})`
                         : accountsDir
                         ? `Using local fallback store (${accountsDir.mongo.dbName})`
                         : 'Checking database connection…'}
@@ -1686,11 +1701,7 @@ export const ITPortal: React.FC = () => {
                       type="button"
                       onClick={() => void handleReconnectMongo()}
                       disabled={mongoReconnecting}
-                      className="h-9 px-3.5 rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-60"
-                      style={{
-                        backgroundColor: 'var(--accent)',
-                        color: '#ffffff',
-                      }}
+                      className="vr-btn-primary h-9 px-3.5 text-xs cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-60"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${mongoReconnecting ? 'animate-spin' : ''}`} />
                       {mongoReconnecting ? 'Connecting…' : 'Retry MongoDB'}
@@ -1698,7 +1709,7 @@ export const ITPortal: React.FC = () => {
                   )}
                   <span
                     className="font-mono-tabular text-xs font-semibold shrink-0"
-                    style={{ color: 'var(--accent-text)' }}
+                    style={{ color: 'var(--text-primary)' }}
                   >
                     {accountsDir?.total ?? allAccounts.length} total
                   </span>
@@ -1719,7 +1730,7 @@ export const ITPortal: React.FC = () => {
                     [
                       { id: 'all', label: `All (${allAccounts.length})` },
                       { id: 'student', label: `Students (${accountCounts.student})` },
-                      { id: 'teacher', label: `Teachers (${accountCounts.teacher})` },
+                      { id: 'teacher', label: `Faculty (${accountCounts.teacher})` },
                       { id: 'it', label: `IT (${accountCounts.it})` },
                       { id: 'suspended', label: `Suspended (${accountCounts.suspended})` },
                     ] as const
@@ -1730,11 +1741,11 @@ export const ITPortal: React.FC = () => {
                         key={filter.id}
                         type="button"
                         onClick={() => setAccountRoleFilter(filter.id)}
-                        className="h-9 px-3 rounded-lg text-xs font-semibold border cursor-pointer whitespace-nowrap transition-colors"
+                        className="vr-control h-9 px-3 text-xs font-semibold border cursor-pointer whitespace-nowrap transition-colors"
                         style={{
-                          backgroundColor: active ? 'var(--accent-soft)' : 'var(--bg-surface)',
-                          borderColor: active ? 'var(--accent)' : 'var(--border-subtle)',
-                          color: active ? 'var(--accent-text)' : 'var(--text-secondary)',
+                          backgroundColor: active ? 'var(--bg-surface-alt)' : 'var(--bg-surface)',
+                          borderColor: active ? 'var(--border-strong)' : 'var(--border-subtle)',
+                          color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
                         }}
                       >
                         {filter.label}
@@ -1753,7 +1764,7 @@ export const ITPortal: React.FC = () => {
                     value={accountSearch}
                     onChange={(e) => setAccountSearch(e.target.value)}
                     placeholder="Search name, email, ID, dept..."
-                    className="w-full h-9 pl-9 pr-3 rounded-lg text-xs border"
+                    className="vr-control w-full h-9 pl-9 pr-3 text-xs border"
                     style={{
                       backgroundColor: 'var(--bg-surface)',
                       borderColor: 'var(--border-subtle)',
@@ -1763,10 +1774,10 @@ export const ITPortal: React.FC = () => {
                 </div>
               </div>
 
-              {/* Mobile Stacked Cards (<md) */}
-              <div className="md:hidden space-y-3">
+              {/* Mobile Ledger (<md) */}
+              <div className="md:hidden vr-surface divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
                 {filteredAccounts.length === 0 ? (
-                  <div className="vr-surface rounded-2xl p-6 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
+                  <div className="p-6 text-sm" style={{ color: 'var(--text-muted)' }}>
                     No accounts match your filter.
                   </div>
                 ) : (
@@ -1776,14 +1787,14 @@ export const ITPortal: React.FC = () => {
                     const isLastIT = acc.role === 'it' && accountCounts.it <= 1;
                     const busy = actionBusyId === acc.id;
                     return (
-                      <article key={acc.id} className="vr-surface rounded-2xl p-4 space-y-3">
+                      <article key={acc.id} className="p-4 space-y-3" style={{ borderColor: 'var(--border-subtle)' }}>
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
                             <h3 className="font-display text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
                               {acc.name}
                               {isSelf && (
-                                <span className="ml-1.5 font-mono-tabular text-[11px]" style={{ color: 'var(--accent-text)' }}>
-                                  (you)
+                                <span className="ml-1.5 font-mono-tabular text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                  (current user)
                                 </span>
                               )}
                             </h3>
@@ -1791,31 +1802,21 @@ export const ITPortal: React.FC = () => {
                               {acc.email}
                             </p>
                           </div>
-                          <span
-                            className="text-[11px] font-mono-tabular font-semibold uppercase shrink-0"
-                            style={{
-                              color: isSuspended
-                                ? 'var(--status-err)'
-                                : acc.role === 'it'
-                                ? 'var(--accent-text)'
-                                : 'var(--status-ok)',
-                            }}
-                          >
-                            {isSuspended ? 'suspended' : acc.role}
-                          </span>
+                          <StatusStamp
+                            tone={isSuspended ? 'alert' : acc.role === 'it' ? 'gold' : 'verified'}
+                            label={isSuspended ? 'Suspended' : roleLabel(acc.role)}
+                          />
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-mono-tabular" style={{ color: 'var(--text-secondary)' }}>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono-tabular" style={{ color: 'var(--text-secondary)' }}>
                           <span>{acc.matricNumber ?? acc.universityId}</span>
-                          <span>·</span>
                           <span>{acc.department}</span>
-                          <span>·</span>
                           <span style={{ color: acc.authMethod === 'unconfigured' ? 'var(--status-warn)' : 'var(--text-muted)' }}>
                             {acc.authMethod === 'env_override'
-                              ? 'env secret'
+                              ? 'Env secret'
                               : acc.authMethod === 'scrypt_hash'
                               ? 'scrypt hash'
-                              : 'no password'}
+                              : 'No password'}
                           </span>
                         </div>
 
@@ -1824,11 +1825,11 @@ export const ITPortal: React.FC = () => {
                             type="button"
                             disabled={isSelf || busy}
                             onClick={() => void openAccountDashboardAsIT(acc.id)}
-                            className="flex-1 min-h-[38px] px-2.5 rounded-lg text-xs font-semibold border cursor-pointer inline-flex items-center justify-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
+                            className="vr-control flex-1 min-h-[38px] px-2.5 text-xs font-semibold border cursor-pointer inline-flex items-center justify-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
                             style={{
-                              backgroundColor: 'var(--accent-soft)',
-                              borderColor: 'var(--accent)',
-                              color: 'var(--accent-text)',
+                              backgroundColor: 'var(--bg-surface-alt)',
+                              borderColor: 'var(--border-strong)',
+                              color: 'var(--text-primary)',
                             }}
                           >
                             <LogIn className="w-3.5 h-3.5" />
@@ -1838,9 +1839,9 @@ export const ITPortal: React.FC = () => {
                             type="button"
                             disabled={isSelf || busy}
                             onClick={() => void handleToggleSuspend(acc)}
-                            className="flex-1 min-h-[38px] px-2.5 rounded-lg text-xs font-medium border cursor-pointer inline-flex items-center justify-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
+                            className="vr-control flex-1 min-h-[38px] px-2.5 text-xs font-medium border cursor-pointer inline-flex items-center justify-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
                             style={{
-                              borderColor: isSuspended ? 'var(--status-ok)' : 'var(--status-warn)',
+                              borderColor: isSuspended ? 'var(--status-ok-border)' : 'var(--status-warn-border)',
                               color: isSuspended ? 'var(--status-ok)' : 'var(--status-warn)',
                             }}
                           >
@@ -1854,9 +1855,9 @@ export const ITPortal: React.FC = () => {
                               setDeleteTarget(acc);
                               setDeleteTargetError('');
                             }}
-                            className="min-h-[38px] px-3 rounded-lg text-xs font-medium border cursor-pointer inline-flex items-center justify-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
+                            className="vr-control min-h-[38px] px-3 text-xs font-medium border cursor-pointer inline-flex items-center justify-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
                             style={{
-                              borderColor: 'var(--status-err)',
+                              borderColor: 'var(--status-err-border)',
                               color: 'var(--status-err)',
                             }}
                           >
@@ -1871,7 +1872,7 @@ export const ITPortal: React.FC = () => {
               </div>
 
               {/* Tablet & Desktop Table (md+) */}
-              <div className="hidden md:block vr-surface rounded-2xl overflow-x-auto">
+              <div className="hidden md:block vr-surface overflow-x-auto">
                 <table className="w-full text-sm border-collapse min-w-[780px]">
                   <thead>
                     <tr
@@ -1891,7 +1892,7 @@ export const ITPortal: React.FC = () => {
                   <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
                     {filteredAccounts.length === 0 ? (
                       <tr>
-                        <td colSpan={5} className="px-5 py-8 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
+                        <td colSpan={5} className="px-5 py-8 text-sm" style={{ color: 'var(--text-muted)' }}>
                           No accounts match your filter.
                         </td>
                       </tr>
@@ -1907,23 +1908,23 @@ export const ITPortal: React.FC = () => {
                               <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
                                 {acc.name}
                                 {isSelf && (
-                                  <span className="ml-2 font-mono-tabular text-[11px]" style={{ color: 'var(--accent-text)' }}>
-                                    (you)
+                                  <span className="ml-2 font-mono-tabular text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                    (current user)
                                   </span>
                                 )}
                               </div>
                               <div className="font-mono-tabular text-xs" style={{ color: 'var(--text-muted)' }}>
-                                {acc.email} · {acc.matricNumber ?? acc.universityId} · {acc.department}
+                                {acc.email} — {acc.matricNumber ?? acc.universityId}, {acc.department}
                               </div>
                             </td>
-                            <td className="px-4 py-3.5 font-mono-tabular text-xs font-semibold uppercase" style={{ color: acc.role === 'it' ? 'var(--accent-text)' : 'var(--text-primary)' }}>
-                              {acc.role}
+                            <td className="px-4 py-3.5 text-xs font-semibold" style={{ color: acc.role === 'it' ? 'var(--accent-text)' : 'var(--text-primary)' }}>
+                              {roleLabel(acc.role)}
                             </td>
-                            <td
-                              className="px-4 py-3.5 font-mono-tabular text-xs font-semibold"
-                              style={{ color: isSuspended ? 'var(--status-err)' : 'var(--status-ok)' }}
-                            >
-                              {isSuspended ? 'Suspended' : 'Active'}
+                            <td className="px-4 py-3.5">
+                              <StatusStamp
+                                tone={isSuspended ? 'alert' : 'verified'}
+                                label={isSuspended ? 'Suspended' : 'Active'}
+                              />
                             </td>
                             <td
                               className="px-4 py-3.5 font-mono-tabular text-xs"
@@ -1940,13 +1941,13 @@ export const ITPortal: React.FC = () => {
                                 type="button"
                                 disabled={isSelf || busy}
                                 onClick={() => void openAccountDashboardAsIT(acc.id)}
-                                className="h-8 px-2.5 rounded-lg text-xs font-semibold border cursor-pointer inline-flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
+                                className="vr-control h-8 px-2.5 text-xs font-semibold border cursor-pointer inline-flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
                                 style={{
-                                  backgroundColor: 'var(--accent-soft)',
-                                  borderColor: 'var(--accent)',
-                                  color: 'var(--accent-text)',
+                                  backgroundColor: 'var(--bg-surface-alt)',
+                                  borderColor: 'var(--border-strong)',
+                                  color: 'var(--text-primary)',
                                 }}
-                                title={isSelf ? 'Currently signed in' : `Open ${acc.role} dashboard`}
+                                title={isSelf ? 'Currently signed in' : `Open ${roleLabel(acc.role)} dashboard`}
                               >
                                 <LogIn className="w-3 h-3" />
                                 View
@@ -1955,9 +1956,9 @@ export const ITPortal: React.FC = () => {
                                 type="button"
                                 disabled={isSelf || busy}
                                 onClick={() => void handleToggleSuspend(acc)}
-                                className="h-8 px-2.5 rounded-lg text-xs font-medium border cursor-pointer inline-flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
+                                className="vr-control h-8 px-2.5 text-xs font-medium border cursor-pointer inline-flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
                                 style={{
-                                  borderColor: isSuspended ? 'var(--status-ok)' : 'var(--status-warn)',
+                                  borderColor: isSuspended ? 'var(--status-ok-border)' : 'var(--status-warn-border)',
                                   color: isSuspended ? 'var(--status-ok)' : 'var(--status-warn)',
                                 }}
                                 title={isSelf ? 'Cannot suspend your own account' : isSuspended ? 'Restore login' : 'Suspend login'}
@@ -1972,9 +1973,9 @@ export const ITPortal: React.FC = () => {
                                   setDeleteTarget(acc);
                                   setDeleteTargetError('');
                                 }}
-                                className="h-8 px-2.5 rounded-lg text-xs font-medium border cursor-pointer inline-flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
+                                className="vr-control h-8 px-2.5 text-xs font-medium border cursor-pointer inline-flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
                                 style={{
-                                  borderColor: 'var(--status-err)',
+                                  borderColor: 'var(--status-err-border)',
                                   color: 'var(--status-err)',
                                 }}
                                 title={isSelf ? 'Cannot delete your own account' : isLastIT ? 'Cannot delete last IT admin' : 'Permanently delete account'}
@@ -1994,15 +1995,15 @@ export const ITPortal: React.FC = () => {
               {/* Add IT Staff Member */}
               <form
                 onSubmit={handleCreateITStaff}
-                className="vr-surface rounded-2xl p-6 space-y-4 max-w-3xl"
+                className="vr-surface p-6 space-y-4 max-w-3xl"
               >
                 <div className="space-y-0.5">
                   <div className="flex items-center gap-2 text-base font-display font-bold" style={{ color: 'var(--text-primary)' }}>
-                    <UserPlus className="w-4 h-4" style={{ color: 'var(--accent-text)' }} />
+                    <UserPlus className="w-4 h-4" style={{ color: 'var(--text-primary)' }} />
                     Add IT staff member
                   </div>
                   <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                    New IT accounts sign in with mandatory MFA and can manage all student, teacher, and IT accounts.
+                    New IT accounts sign in with mandatory MFA and can manage all student, faculty, and IT accounts.
                   </p>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2015,8 +2016,8 @@ export const ITPortal: React.FC = () => {
                       type="text"
                       value={itStaffName}
                       onChange={(e) => setItStaffName(e.target.value)}
-                      placeholder="e.g., Jordan Patel"
-                      className="w-full h-10 px-3 rounded-xl text-sm border"
+                      placeholder="Jordan Patel"
+                      className="vr-control w-full h-10 px-3 text-sm border"
                       style={{
                         backgroundColor: 'var(--bg-surface-alt)',
                         borderColor: 'var(--border-subtle)',
@@ -2033,8 +2034,8 @@ export const ITPortal: React.FC = () => {
                       type="email"
                       value={itStaffEmail}
                       onChange={(e) => setItStaffEmail(e.target.value)}
-                      placeholder="jordan.patel@university.edu"
-                      className="w-full h-10 px-3 rounded-xl text-sm border"
+                      placeholder="jordan.patel@lasu.edu.ng"
+                      className="vr-control w-full h-10 px-3 text-sm border"
                       style={{
                         backgroundColor: 'var(--bg-surface-alt)',
                         borderColor: 'var(--border-subtle)',
@@ -2052,7 +2053,7 @@ export const ITPortal: React.FC = () => {
                       value={itStaffId}
                       onChange={(e) => setItStaffId(e.target.value)}
                       placeholder="IT-209"
-                      className="w-full h-10 px-3 rounded-xl text-sm font-mono-tabular border"
+                      className="vr-control w-full h-10 px-3 text-sm font-mono-tabular border"
                       style={{
                         backgroundColor: 'var(--bg-surface-alt)',
                         borderColor: 'var(--border-subtle)',
@@ -2070,7 +2071,7 @@ export const ITPortal: React.FC = () => {
                       value={itStaffDept}
                       onChange={(e) => setItStaffDept(e.target.value)}
                       placeholder="Information Security"
-                      className="w-full h-10 px-3 rounded-xl text-sm border"
+                      className="vr-control w-full h-10 px-3 text-sm border"
                       style={{
                         backgroundColor: 'var(--bg-surface-alt)',
                         borderColor: 'var(--border-subtle)',
@@ -2080,14 +2081,14 @@ export const ITPortal: React.FC = () => {
                   </div>
                   <div className="space-y-1 sm:col-span-2">
                     <label htmlFor="it-new-pass" className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                      Initial password (min 8 characters)
+                      Initial password (minimum 8 characters)
                     </label>
                     <PasswordInput
                       id="it-new-pass"
                       value={itStaffPass}
                       onChange={(e) => setItStaffPass(e.target.value)}
                       placeholder="Strong password"
-                      className="w-full h-10 px-3 rounded-xl text-sm border"
+                      className="vr-control w-full h-10 px-3 text-sm border"
                       style={{
                         backgroundColor: 'var(--bg-surface-alt)',
                         borderColor: 'var(--border-subtle)',
@@ -2105,7 +2106,7 @@ export const ITPortal: React.FC = () => {
                 <button
                   type="submit"
                   disabled={itStaffBusy}
-                  className="vr-btn-primary h-10 px-4 rounded-xl text-xs cursor-pointer inline-flex items-center gap-2 disabled:opacity-60"
+                  className="vr-btn-primary h-10 px-4 text-xs cursor-pointer inline-flex items-center gap-2 disabled:opacity-60"
                 >
                   <UserPlus className="w-3.5 h-3.5" />
                   {itStaffBusy ? 'Adding…' : 'Create IT account'}
@@ -2125,12 +2126,11 @@ export const ITPortal: React.FC = () => {
                   Policy thresholds
                 </h1>
                 <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                  Tune university verification strictness without a code change.
-                  Updates immediately apply to QR rotation and Student checks.
+                  Tune university verification strictness without a code change. Updates immediately apply to QR rotation and student checks.
                 </p>
               </div>
 
-              <div className="vr-surface rounded-2xl p-6 space-y-6">
+              <div className="vr-surface p-6 space-y-6">
                 {[
                   {
                     label: 'Face match cosine similarity threshold',
@@ -2151,7 +2151,7 @@ export const ITPortal: React.FC = () => {
                     onChange: setQrInterval,
                   },
                   {
-                    label: 'Beacon / GPS proximity radius',
+                    label: 'Beacon and GPS proximity radius',
                     value: beaconRadius,
                     display: `${beaconRadius}m`,
                     min: 8,
@@ -2176,7 +2176,7 @@ export const ITPortal: React.FC = () => {
                       </span>
                       <span
                         className="font-mono-tabular font-semibold"
-                        style={{ color: 'var(--accent-text)' }}
+                        style={{ color: 'var(--text-primary)' }}
                       >
                         {ctrl.display}
                       </span>
@@ -2203,32 +2203,32 @@ export const ITPortal: React.FC = () => {
                       reverifyIntervalMinutes: reverifyMins,
                     })
                   }
-                  className="vr-btn-primary w-full h-11 rounded-xl text-sm cursor-pointer"
+                  className="vr-btn-primary w-full h-11 text-sm cursor-pointer"
                 >
-                  Save & apply thresholds
+                  Save and apply thresholds
                 </button>
               </div>
 
-              <div className="vr-surface rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="vr-surface p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="space-y-0.5">
                   <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
                     Manage all accounts
                   </p>
                   <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                    View, suspend, inspect dashboards, or delete any Student, Teacher, or IT account ({accountsDir?.total ?? allAccounts.length} total).
+                    View, suspend, inspect dashboards, or delete any student, faculty, or IT account ({accountsDir?.total ?? allAccounts.length} total).
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setView('accounts')}
-                  className="h-9 px-4 rounded-xl text-xs font-semibold border cursor-pointer whitespace-nowrap shrink-0"
+                  className="vr-control h-9 px-4 text-xs font-semibold border cursor-pointer whitespace-nowrap shrink-0"
                   style={{
-                    backgroundColor: 'var(--accent-soft)',
-                    borderColor: 'var(--accent)',
-                    color: 'var(--accent-text)',
+                    backgroundColor: 'var(--bg-surface-alt)',
+                    borderColor: 'var(--border-strong)',
+                    color: 'var(--text-primary)',
                   }}
                 >
-                  Open Accounts
+                  Open accounts
                 </button>
               </div>
             </div>
@@ -2236,16 +2236,15 @@ export const ITPortal: React.FC = () => {
         </main>
       </div>
 
-      {/* BULK IMPORT CSV MODAL (Bottom Sheet on Phones) */}
+      {/* BULK IMPORT CSV MODAL */}
       {importOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70"
           role="dialog"
           aria-modal="true"
         >
-          <div className="vr-surface rounded-t-2xl sm:rounded-2xl max-w-xl w-full max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-safe space-y-4">
-            <div className="sm:hidden w-10 h-1 rounded-full mx-auto -mt-1" style={{ backgroundColor: 'var(--border-strong)' }} />
-            <div className="flex items-center justify-between">
+          <div className="vr-surface max-w-xl w-full max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-safe space-y-4">
+            <div className="flex items-center justify-between border-b pb-3" style={{ borderColor: 'var(--border-subtle)' }}>
               <h3
                 className="font-display text-lg font-bold"
                 style={{ color: 'var(--text-primary)' }}
@@ -2255,8 +2254,9 @@ export const ITPortal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setImportOpen(false)}
-                className="h-9 w-9 rounded-lg inline-flex items-center justify-center cursor-pointer"
+                className="vr-control h-9 w-9 inline-flex items-center justify-center cursor-pointer"
                 style={{ color: 'var(--text-secondary)' }}
+                aria-label="Close bulk import modal"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2267,7 +2267,7 @@ export const ITPortal: React.FC = () => {
                 Format: Name, University ID, Email, Department
               </span>
               <label
-                className="h-8 px-3 rounded-lg border inline-flex items-center gap-1.5 cursor-pointer font-medium"
+                className="vr-control h-8 px-3 border inline-flex items-center gap-1.5 cursor-pointer font-medium"
                 style={{
                   borderColor: 'var(--border-strong)',
                   color: 'var(--text-primary)',
@@ -2288,7 +2288,7 @@ export const ITPortal: React.FC = () => {
               rows={4}
               value={csvText}
               onChange={(e) => setCsvText(e.target.value)}
-              className="w-full p-3 rounded-xl font-mono-tabular text-xs border resize-none"
+              className="vr-control w-full p-3 font-mono-tabular text-xs border resize-none"
               style={{
                 backgroundColor: 'var(--bg-surface-alt)',
                 borderColor: 'var(--border-subtle)',
@@ -2296,18 +2296,19 @@ export const ITPortal: React.FC = () => {
               }}
             />
 
-            <div className="vr-surface-alt rounded-xl p-3 space-y-1.5 max-h-40 overflow-y-auto text-xs font-mono-tabular">
+            <div className="vr-surface-alt p-3 space-y-1.5 max-h-40 overflow-y-auto text-xs font-mono-tabular">
               {parsedImportRows.map((row, idx) => (
                 <div
                   key={`${row.universityId}-${idx}`}
                   className="flex justify-between gap-2"
                 >
                   <span style={{ color: row.valid ? 'var(--text-primary)' : 'var(--status-err)' }}>
-                    {row.name || 'Invalid row'} · {row.universityId || 'No ID'}
+                    {row.name || 'Invalid row'} — {row.universityId || 'No ID'}
                   </span>
-                  <span style={{ color: row.valid ? 'var(--status-ok)' : 'var(--status-err)' }}>
-                    {row.valid ? 'valid' : 'invalid'}
-                  </span>
+                  <StatusStamp
+                    tone={row.valid ? 'verified' : 'alert'}
+                    label={row.valid ? 'Valid' : 'Invalid'}
+                  />
                 </div>
               ))}
             </div>
@@ -2319,7 +2320,7 @@ export const ITPortal: React.FC = () => {
                 bulkImportStudents(parsedImportRows.filter((r) => r.valid));
                 setImportOpen(false);
               }}
-              className="vr-btn-primary w-full h-11 rounded-xl text-sm cursor-pointer"
+              className="vr-btn-primary w-full h-11 text-sm cursor-pointer"
             >
               Import {parsedImportRows.filter((r) => r.valid).length} valid record(s)
             </button>
@@ -2330,13 +2331,12 @@ export const ITPortal: React.FC = () => {
       {/* STUDENT REVIEW & PERMANENT DELETE MODAL */}
       {reviewStudentId && (
         <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70"
           role="dialog"
           aria-modal="true"
         >
-          <div className="vr-surface rounded-t-2xl sm:rounded-2xl max-w-xl w-full max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-safe space-y-5">
-            <div className="sm:hidden w-10 h-1 rounded-full mx-auto -mt-1" style={{ backgroundColor: 'var(--border-strong)' }} />
-            <div className="flex items-start justify-between gap-3">
+          <div className="vr-surface max-w-xl w-full max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-safe space-y-5">
+            <div className="flex items-start justify-between gap-3 border-b pb-3" style={{ borderColor: 'var(--border-subtle)' }}>
               <div className="space-y-0.5 min-w-0">
                 <h3
                   className="font-display text-lg font-bold truncate"
@@ -2346,14 +2346,14 @@ export const ITPortal: React.FC = () => {
                 </h3>
                 <p className="font-mono-tabular text-xs" style={{ color: 'var(--text-muted)' }}>
                   {reviewData
-                    ? `${reviewData.student.matricNumber ?? reviewData.student.universityId} · ${reviewData.student.department}`
-                    : 'Loading account & credentials…'}
+                    ? `${reviewData.student.matricNumber ?? reviewData.student.universityId} — ${reviewData.student.department}`
+                    : 'Loading account and credentials…'}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={closeStudentReview}
-                className="h-9 w-9 rounded-lg inline-flex items-center justify-center cursor-pointer shrink-0"
+                className="vr-control h-9 w-9 inline-flex items-center justify-center cursor-pointer shrink-0"
                 style={{ color: 'var(--text-secondary)' }}
                 aria-label="Close review modal"
               >
@@ -2362,44 +2362,44 @@ export const ITPortal: React.FC = () => {
             </div>
 
             {reviewLoading ? (
-              <div className="py-10 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
+              <div className="py-10 text-sm" style={{ color: 'var(--text-muted)' }}>
                 Loading student credentials and records…
               </div>
             ) : reviewData ? (
               <>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                  <div className="vr-surface-alt rounded-xl p-3.5 space-y-1">
+                  <div className="vr-surface-alt p-3.5 space-y-1">
                     <div style={{ color: 'var(--text-muted)' }}>Email</div>
                     <div className="font-mono-tabular break-all" style={{ color: 'var(--text-primary)' }}>
                       {reviewData.student.email}
                     </div>
                   </div>
-                  <div className="vr-surface-alt rounded-xl p-3.5 space-y-1">
+                  <div className="vr-surface-alt p-3.5 space-y-1">
                     <div style={{ color: 'var(--text-muted)' }}>Phone</div>
                     <div className="font-mono-tabular" style={{ color: 'var(--text-primary)' }}>
                       {reviewData.student.phone ?? '—'}
                     </div>
                   </div>
-                  <div className="vr-surface-alt rounded-xl p-3.5 space-y-1">
-                    <div style={{ color: 'var(--text-muted)' }}>Level & Matric #</div>
+                  <div className="vr-surface-alt p-3.5 space-y-1">
+                    <div style={{ color: 'var(--text-muted)' }}>Level and matric #</div>
                     <div className="font-mono-tabular" style={{ color: 'var(--text-primary)' }}>
-                      {reviewData.student.level ?? '—'} · {reviewData.student.matricNumber ?? reviewData.student.universityId}
+                      {reviewData.student.level ?? '—'} / {reviewData.student.matricNumber ?? reviewData.student.universityId}
                     </div>
                   </div>
-                  <div className="vr-surface-alt rounded-xl p-3.5 space-y-1">
-                    <div style={{ color: 'var(--text-muted)' }}>OTP Verification</div>
+                  <div className="vr-surface-alt p-3.5 space-y-1">
+                    <div style={{ color: 'var(--text-muted)' }}>OTP verification</div>
                     <div className="font-mono-tabular" style={{ color: reviewData.student.verifiedVia ? 'var(--status-ok)' : 'var(--text-secondary)' }}>
                       {reviewData.student.verifiedVia
                         ? `Verified (${reviewData.student.verifiedVia})`
-                        : 'Seed / admin roster'}
+                        : 'Seed or admin roster'}
                     </div>
                   </div>
                 </div>
 
-                {/* Safe Credentials Summary (never exposes raw hashes or vectors) */}
-                <div className="vr-surface-alt rounded-xl p-4 space-y-2.5 text-xs">
+                {/* Safe Credentials Summary */}
+                <div className="vr-surface-alt p-4 space-y-2.5 text-xs">
                   <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                    Stored credentials & security state
+                    Stored credentials and security state
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono-tabular">
                     <div className="flex justify-between gap-2">
@@ -2437,7 +2437,7 @@ export const ITPortal: React.FC = () => {
                     { label: 'Flags', value: reviewData.stats.fraudFlagCount },
                     { label: 'Re-binds', value: reviewData.stats.rebindCount },
                   ].map((s) => (
-                    <div key={s.label} className="vr-surface-alt rounded-xl py-2.5 px-1">
+                    <div key={s.label} className="vr-surface-alt py-2.5 px-1">
                       <div className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
                         {s.value}
                       </div>
@@ -2457,10 +2457,10 @@ export const ITPortal: React.FC = () => {
                       {reviewData.enrolledCourses.map((c) => (
                         <div
                           key={c.id}
-                          className="vr-surface-alt rounded-lg px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                          className="vr-surface-alt px-3 py-2 flex items-center justify-between gap-2 text-xs"
                         >
                           <span className="truncate" style={{ color: 'var(--text-primary)' }}>
-                            <span className="font-mono-tabular font-semibold">{c.courseCode}</span> · {c.title}
+                            <span className="font-mono-tabular font-semibold">{c.courseCode}</span> — {c.title}
                           </span>
                           <span className="font-mono-tabular shrink-0" style={{ color: 'var(--text-muted)' }}>
                             {c.status}
@@ -2479,7 +2479,7 @@ export const ITPortal: React.FC = () => {
                 )}
 
                 {/* Actions */}
-                <div className="space-y-3 pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                <div className="space-y-3 pt-3 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
@@ -2488,7 +2488,7 @@ export const ITPortal: React.FC = () => {
                         closeStudentReview();
                         void openStudentDashboardAsIT(email);
                       }}
-                      className="vr-btn-primary flex-1 min-h-[40px] px-4 rounded-xl text-xs cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                      className="vr-btn-primary flex-1 min-h-[40px] px-4 text-xs cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
                     >
                       <LogIn className="w-3.5 h-3.5" />
                       Open student dashboard
@@ -2496,7 +2496,7 @@ export const ITPortal: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => void resetEnrollment(reviewData.student.id)}
-                      className="min-h-[40px] px-3.5 rounded-xl text-xs font-medium border cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                      className="vr-control min-h-[40px] px-3.5 text-xs font-medium border cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
                       style={{
                         borderColor: 'var(--border-strong)',
                         color: 'var(--text-primary)',
@@ -2509,9 +2509,9 @@ export const ITPortal: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => void requestDataDeletion(reviewData.student.id)}
-                        className="min-h-[40px] px-3.5 rounded-xl text-xs font-medium border cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                        className="vr-control min-h-[40px] px-3.5 text-xs font-medium border cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
                         style={{
-                          borderColor: 'var(--status-warn)',
+                          borderColor: 'var(--status-warn-border)',
                           color: 'var(--status-warn)',
                         }}
                       >
@@ -2524,34 +2524,32 @@ export const ITPortal: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setConfirmDelete(true)}
-                      className="w-full min-h-[40px] px-4 rounded-xl text-xs font-semibold border cursor-pointer inline-flex items-center justify-center gap-1.5"
+                      className="vr-control w-full min-h-[40px] px-4 text-xs font-semibold border cursor-pointer inline-flex items-center justify-center gap-1.5"
                       style={{
-                        borderColor: 'var(--status-err)',
+                        borderColor: 'var(--status-err-border)',
                         color: 'var(--status-err)',
                       }}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                      Delete student & all credentials from database
+                      Delete student and all credentials from database
                     </button>
                   ) : (
                     <div
-                      className="rounded-xl p-3.5 border space-y-3"
+                      className="p-3.5 border space-y-3"
                       style={{
                         backgroundColor: 'var(--status-err-soft)',
-                        borderColor: 'var(--status-err)',
+                        borderColor: 'var(--status-err-border)',
                       }}
                     >
                       <p className="text-xs leading-relaxed font-medium" style={{ color: 'var(--text-primary)' }}>
-                        Permanently delete <span className="font-bold">{reviewData.student.name}</span>,
-                        their login credentials, biometric vector, attendance history, fraud flags,
-                        re-bind requests, and course enrollments? This cannot be undone.
+                        Permanently delete <span className="font-bold">{reviewData.student.name}</span>, their login credentials, biometric vector, attendance history, fraud flags, re-bind requests, and course enrollments? This cannot be undone.
                       </p>
                       <div className="flex gap-2">
                         <button
                           type="button"
                           disabled={deleteBusy}
                           onClick={() => setConfirmDelete(false)}
-                          className="flex-1 h-9 px-3 rounded-lg text-xs font-medium border cursor-pointer disabled:opacity-50"
+                          className="vr-control flex-1 h-9 px-3 text-xs font-medium border cursor-pointer disabled:opacity-50"
                           style={{
                             backgroundColor: 'var(--bg-surface)',
                             borderColor: 'var(--border-subtle)',
@@ -2564,8 +2562,11 @@ export const ITPortal: React.FC = () => {
                           type="button"
                           disabled={deleteBusy}
                           onClick={() => void handleConfirmDeleteStudent(reviewData.student.id)}
-                          className="flex-1 h-9 px-3 rounded-lg text-xs font-semibold cursor-pointer text-white disabled:opacity-50"
-                          style={{ backgroundColor: 'var(--status-err)' }}
+                          className="vr-control flex-1 h-9 px-3 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                          style={{
+                            backgroundColor: 'var(--alert-red)',
+                            color: '#EEF1F0',
+                          }}
                         >
                           {deleteBusy ? 'Deleting…' : 'Confirm permanent delete'}
                         </button>
@@ -2586,26 +2587,25 @@ export const ITPortal: React.FC = () => {
       {/* PERMANENT DELETE CONFIRMATION MODAL (ALL ROLES) */}
       {deleteTarget && (
         <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/70"
           role="dialog"
           aria-modal="true"
         >
-          <div className="vr-surface rounded-t-2xl sm:rounded-2xl max-w-md w-full p-5 sm:p-6 pb-safe space-y-4">
-            <div className="sm:hidden w-10 h-1 rounded-full mx-auto -mt-1" style={{ backgroundColor: 'var(--border-strong)' }} />
-            <div className="flex items-start justify-between gap-3">
+          <div className="vr-surface max-w-md w-full p-5 sm:p-6 pb-safe space-y-4">
+            <div className="flex items-start justify-between gap-3 border-b pb-3" style={{ borderColor: 'var(--border-subtle)' }}>
               <div className="space-y-0.5 min-w-0">
                 <h3 className="font-display text-lg font-bold" style={{ color: 'var(--text-primary)' }}>
                   Permanently delete account?
                 </h3>
                 <p className="font-mono-tabular text-xs break-all" style={{ color: 'var(--text-muted)' }}>
-                  {deleteTarget.role.toUpperCase()} · {deleteTarget.email}
+                  {roleLabel(deleteTarget.role)} — {deleteTarget.email}
                 </p>
               </div>
               <button
                 type="button"
                 disabled={deleteTargetBusy}
                 onClick={() => setDeleteTarget(null)}
-                className="h-9 w-9 rounded-lg inline-flex items-center justify-center cursor-pointer shrink-0 disabled:opacity-50"
+                className="vr-control h-9 w-9 inline-flex items-center justify-center cursor-pointer shrink-0 disabled:opacity-50"
                 style={{ color: 'var(--text-secondary)' }}
                 aria-label="Close delete confirmation"
               >
@@ -2614,8 +2614,7 @@ export const ITPortal: React.FC = () => {
             </div>
 
             <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-              This permanently removes <strong style={{ color: 'var(--text-primary)' }}>{deleteTarget.name}</strong> and
-              their login credentials from the database
+              This permanently removes <strong style={{ color: 'var(--text-primary)' }}>{deleteTarget.name}</strong> and their login credentials from the database
               {deleteTarget.role === 'student'
                 ? ', along with their biometric vector, attendance records, fraud flags, re-bind requests, and course enrollments'
                 : ''}
@@ -2634,7 +2633,7 @@ export const ITPortal: React.FC = () => {
                 type="button"
                 disabled={deleteTargetBusy}
                 onClick={() => setDeleteTarget(null)}
-                className="flex-1 h-10 px-4 rounded-xl text-xs font-medium border cursor-pointer disabled:opacity-50"
+                className="vr-control flex-1 h-10 px-4 text-xs font-medium border cursor-pointer disabled:opacity-50"
                 style={{
                   backgroundColor: 'var(--bg-surface-alt)',
                   borderColor: 'var(--border-subtle)',
@@ -2647,8 +2646,11 @@ export const ITPortal: React.FC = () => {
                 type="button"
                 disabled={deleteTargetBusy}
                 onClick={() => void handleConfirmDeleteAny()}
-                className="flex-1 h-10 px-4 rounded-xl text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
-                style={{ backgroundColor: 'var(--status-err)' }}
+                className="vr-control flex-1 h-10 px-4 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                style={{
+                  backgroundColor: 'var(--alert-red)',
+                  color: '#EEF1F0',
+                }}
               >
                 {deleteTargetBusy ? 'Deleting…' : 'Delete permanently'}
               </button>

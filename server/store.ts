@@ -200,7 +200,7 @@ function buildInitialAudit(): ServerAuditEntry[] {
       actorName: 'Dr. Elena Vance',
       category: 'cancel',
       action: 'Session cancelled midway',
-      details: 'CS 301 halted due to North Wing power fault; 2 existing check-ins preserved.',
+      details: 'CS 301 halted due to Science Theatre power fault; 2 existing check-ins preserved.',
     },
     {
       timestamp: new Date(now - 4 * 86_400_000).toISOString(),
@@ -216,7 +216,7 @@ function buildInitialAudit(): ServerAuditEntry[] {
       actorName: 'Dr. Elena Vance',
       category: 'system',
       action: 'Session started',
-      details: 'CS 301 Section A opened in Hall 204 · rotating HMAC QR interval 15s.',
+      details: 'CS 301 Section A opened in Science Lecture Theatre, LASU Ojo — rotating HMAC QR interval 15s.',
     },
     {
       timestamp: new Date(now - 11 * 60_000).toISOString(),
@@ -224,7 +224,7 @@ function buildInitialAudit(): ServerAuditEntry[] {
       actorName: 'Noah Patel',
       category: 'checkin',
       action: 'Attendance verified',
-      details: 'CS 301 · cosine 0.94 · QR QRT-884102 · BLE verified · device match.',
+      details: 'CS 301 — cosine 0.94, QR QRT-884102, location verified, device matched.',
     },
     {
       timestamp: new Date(now - 7 * 60_000).toISOString(),
@@ -293,7 +293,7 @@ function createSeedData(): PersistedData {
       encryptedEmbedding: encryptEmbedding(makeUnitVector(11)),
       boundDeviceFingerprint: 'sha256:8f4c...d19a',
       boundDeviceHashFull: hashDeviceFull('veriroll-bound-u-stu-1'),
-      deviceLabel: 'iPhone 15 Pro · iOS 18',
+      deviceLabel: 'iPhone 15 Pro (iOS 18)',
       previousDeviceId: 'sha256:2a11...7b03',
       accessibilityFallback: false,
     },
@@ -312,7 +312,7 @@ function createSeedData(): PersistedData {
       encryptedEmbedding: encryptEmbedding(makeUnitVector(23)),
       boundDeviceFingerprint: 'sha256:3c9e...a82f',
       boundDeviceHashFull: hashDeviceFull('veriroll-bound-u-stu-2'),
-      deviceLabel: 'Pixel 9 · Android 15',
+      deviceLabel: 'Pixel 9 (Android 15)',
       previousDeviceId: null,
       accessibilityFallback: false,
     },
@@ -331,7 +331,7 @@ function createSeedData(): PersistedData {
       encryptedEmbedding: encryptEmbedding(makeUnitVector(37)),
       boundDeviceFingerprint: 'sha256:7d12...c44e',
       boundDeviceHashFull: hashDeviceFull('veriroll-bound-u-stu-3'),
-      deviceLabel: 'iPhone 14 · iOS 18',
+      deviceLabel: 'iPhone 14 (iOS 18)',
       previousDeviceId: null,
       accessibilityFallback: false,
     },
@@ -350,7 +350,7 @@ function createSeedData(): PersistedData {
       encryptedEmbedding: encryptEmbedding(makeUnitVector(41)),
       boundDeviceFingerprint: 'sha256:9b50...f10c',
       boundDeviceHashFull: hashDeviceFull('veriroll-bound-u-stu-4'),
-      deviceLabel: 'Galaxy S24 · Android 15',
+      deviceLabel: 'Galaxy S24 (Android 15)',
       previousDeviceId: 'sha256:1f08...44ab',
       accessibilityFallback: false,
     },
@@ -369,7 +369,7 @@ function createSeedData(): PersistedData {
       encryptedEmbedding: encryptEmbedding(makeUnitVector(53)),
       boundDeviceFingerprint: 'sha256:5e2a...88d1',
       boundDeviceHashFull: hashDeviceFull('veriroll-bound-u-stu-5'),
-      deviceLabel: 'iPhone 16 · iOS 18',
+      deviceLabel: 'iPhone 16 (iOS 18)',
       previousDeviceId: null,
       accessibilityFallback: true,
     },
@@ -407,7 +407,7 @@ function createSeedData(): PersistedData {
       encryptedEmbedding: encryptEmbedding(makeUnitVector(67)),
       boundDeviceFingerprint: 'sha256:6a73...e92b',
       boundDeviceHashFull: hashDeviceFull('veriroll-bound-u-stu-7'),
-      deviceLabel: 'Pixel 8a · Android 15',
+      deviceLabel: 'Pixel 8a (Android 15)',
       previousDeviceId: null,
       accessibilityFallback: false,
     },
@@ -479,10 +479,10 @@ function createSeedData(): PersistedData {
       section: 'Section A',
       teacherId: 'u-tea-1',
       teacherName: 'Dr. Elena Vance',
-      room: 'Hall 204 · North Wing',
-      beaconUuid: 'B8A4-204N-0011',
-      beaconLat: 37.8719,
-      beaconLng: -122.2585,
+      room: 'Science Lecture Theatre, LASU Ojo',
+      beaconUuid: 'LASU-SCI-0011',
+      beaconLat: 6.4671,
+      beaconLng: 3.2007,
       scheduledStart: minsAgo(14),
       scheduledEnd: minsAhead(61),
       durationMinutes: 75,
@@ -497,10 +497,10 @@ function createSeedData(): PersistedData {
       section: 'Section B',
       teacherId: 'u-tea-1',
       teacherName: 'Dr. Elena Vance',
-      room: 'Lab 118 · Turing Center',
-      beaconUuid: 'B8A4-118T-0042',
-      beaconLat: 37.8725,
-      beaconLng: -122.2579,
+      room: 'Senate Computer Lab, LASU Ojo',
+      beaconUuid: 'LASU-SEN-0042',
+      beaconLat: 6.4678,
+      beaconLng: 3.2014,
       scheduledStart: minsAhead(110),
       scheduledEnd: minsAhead(170),
       durationMinutes: 60,
@@ -515,10 +515,10 @@ function createSeedData(): PersistedData {
       section: 'Section A',
       teacherId: 'u-tea-1',
       teacherName: 'Dr. Elena Vance',
-      room: 'Hall 204 · North Wing',
-      beaconUuid: 'B8A4-204N-0011',
-      beaconLat: 37.8719,
-      beaconLng: -122.2585,
+      room: 'Science Lecture Theatre, LASU Ojo',
+      beaconUuid: 'LASU-SCI-0011',
+      beaconLat: 6.4671,
+      beaconLng: 3.2007,
       scheduledStart: daysAgo(2),
       scheduledEnd: new Date(now - 2 * 86_400_000 + 75 * 60_000).toISOString(),
       durationMinutes: 75,
@@ -533,10 +533,10 @@ function createSeedData(): PersistedData {
       section: 'Section B',
       teacherId: 'u-tea-1',
       teacherName: 'Dr. Elena Vance',
-      room: 'Lab 118 · Turing Center',
-      beaconUuid: 'B8A4-118T-0042',
-      beaconLat: 37.8725,
-      beaconLng: -122.2579,
+      room: 'Senate Computer Lab, LASU Ojo',
+      beaconUuid: 'LASU-SEN-0042',
+      beaconLat: 6.4678,
+      beaconLng: 3.2014,
       scheduledStart: daysAgo(4),
       scheduledEnd: new Date(now - 4 * 86_400_000 + 60 * 60_000).toISOString(),
       durationMinutes: 60,
@@ -554,10 +554,10 @@ function createSeedData(): PersistedData {
       section: 'Section A',
       teacherId: 'u-tea-1',
       teacherName: 'Dr. Elena Vance',
-      room: 'Hall 204 · North Wing',
-      beaconUuid: 'B8A4-204N-0011',
-      beaconLat: 37.8719,
-      beaconLng: -122.2585,
+      room: 'Science Lecture Theatre, LASU Ojo',
+      beaconUuid: 'LASU-SCI-0011',
+      beaconLat: 6.4671,
+      beaconLng: 3.2007,
       scheduledStart: daysAgo(7),
       scheduledEnd: new Date(now - 7 * 86_400_000 + 75 * 60_000).toISOString(),
       durationMinutes: 75,
@@ -565,7 +565,7 @@ function createSeedData(): PersistedData {
       status: 'cancelled_midway',
       enrolledStudentIds: cs301Roster,
       cancelledBy: 'Dr. Elena Vance',
-      cancellationReason: 'HVAC power fault in North Wing — existing check-ins preserved',
+      cancellationReason: 'Power fault in Science Theatre — existing check-ins preserved',
       cancelledAt: daysAgo(7),
     },
     {
@@ -575,10 +575,10 @@ function createSeedData(): PersistedData {
       section: 'Section A',
       teacherId: 'u-tea-2',
       teacherName: 'Prof. Julian Mercer',
-      room: 'Room 302 · Faraday Hall',
-      beaconUuid: 'F240-302E-0008',
-      beaconLat: 37.8712,
-      beaconLng: -122.2591,
+      room: 'Engineering Auditorium, LASU Ojo',
+      beaconUuid: 'LASU-ENG-0008',
+      beaconLat: 6.4664,
+      beaconLng: 3.1998,
       scheduledStart: minsAhead(45),
       scheduledEnd: minsAhead(120),
       durationMinutes: 75,
@@ -767,10 +767,10 @@ function createSeedData(): PersistedData {
       studentName: 'Devon Brooks',
       universityId: 'STU-20744',
       oldDeviceFingerprint: 'sha256:9b50...f10c',
-      oldDeviceLabel: 'Galaxy S24 · Android 15',
+      oldDeviceLabel: 'Galaxy S24 (Android 15)',
       newDeviceFingerprint: 'sha256:4d1a...0c29',
       newDeviceHashFull: hashDeviceFull('veriroll-pending-u-stu-4-new'),
-      newDeviceLabel: 'Pixel 9 Pro · Android 15',
+      newDeviceLabel: 'Pixel 9 Pro (Android 15)',
       verificationMethod: 'admin_manual',
       failedFaceAttempts: 2,
       status: 'pending',
@@ -783,10 +783,10 @@ function createSeedData(): PersistedData {
       studentName: 'Maya Lin',
       universityId: 'STU-20418',
       oldDeviceFingerprint: 'sha256:2a11...7b03',
-      oldDeviceLabel: 'iPhone 13 · iOS 17',
+      oldDeviceLabel: 'iPhone 13 (iOS 17)',
       newDeviceFingerprint: 'sha256:8f4c...d19a',
       newDeviceHashFull: hashDeviceFull('veriroll-bound-u-stu-1'),
-      newDeviceLabel: 'iPhone 15 Pro · iOS 18',
+      newDeviceLabel: 'iPhone 15 Pro (iOS 18)',
       verificationMethod: 'face_plus_otp',
       failedFaceAttempts: 0,
       status: 'approved',
@@ -839,6 +839,49 @@ class VeriRollServerStore {
     }, 1000);
   }
 
+  private migrateCampusData(persisted: PersistedData): boolean {
+    let changed = false;
+    const roomMap: Record<string, { room: string; uuid: string; lat: number; lng: number }> = {
+      'Hall 204 · North Wing': {
+        room: 'Science Lecture Theatre, LASU Ojo',
+        uuid: 'LASU-SCI-0011',
+        lat: 6.4671,
+        lng: 3.2007,
+      },
+      'Lab 118 · Turing Center': {
+        room: 'Senate Computer Lab, LASU Ojo',
+        uuid: 'LASU-SEN-0042',
+        lat: 6.4678,
+        lng: 3.2014,
+      },
+      'Room 302 · Faraday Hall': {
+        room: 'Engineering Auditorium, LASU Ojo',
+        uuid: 'LASU-ENG-0008',
+        lat: 6.4664,
+        lng: 3.1998,
+      },
+    };
+    for (const s of persisted.sessions || []) {
+      const mapped = roomMap[s.room];
+      if (mapped || (typeof s.beaconLat === 'number' && Math.abs(s.beaconLat - 37.87) < 0.1)) {
+        const target = mapped ?? {
+          room: s.room,
+          uuid: s.beaconUuid,
+          lat: 6.4671,
+          lng: 3.2007,
+        };
+        if (mapped) {
+          s.room = target.room;
+          s.beaconUuid = target.uuid;
+        }
+        s.beaconLat = target.lat;
+        s.beaconLng = target.lng;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
   private load(): PersistedData {
     try {
       const resolved = path.resolve(DB_FILE);
@@ -846,6 +889,7 @@ class VeriRollServerStore {
         const raw = fs.readFileSync(resolved, 'utf8');
         const parsed = JSON.parse(raw) as PersistedData;
         if (parsed && Array.isArray(parsed.users) && Array.isArray(parsed.auditLog)) {
+          this.migrateCampusData(parsed);
           return parsed;
         }
       }
@@ -858,7 +902,11 @@ class VeriRollServerStore {
   public async initMongo(): Promise<void> {
     const hydrated = await mongoAdapter.connectAndHydrate(this.data);
     if (hydrated) {
+      const migrated = this.migrateCampusData(hydrated);
       this.data = hydrated;
+      if (migrated) {
+        this.scheduleSave();
+      }
       this.ensureLiveQRToken();
     }
   }
